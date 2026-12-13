@@ -24,7 +24,7 @@ const DOC_RE = new RegExp('^/docs/' + ID + '$')
 const DOC_ACTION_RE = new RegExp('^/docs/' + ID + '/(save|meta|trash|restore|purge)$')
 const FOLDER_ACTION_RE = new RegExp('^/folders/' + ID + '/(rename|delete|move)$')
 const BACKUP_RE = /^\/backups\/(mindmap-\d{8}(?:-\d{6})?(?:-(?:pre-restore|purge))?\.json)(\/restore)?$/
-const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
+const LOOPBACK = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i
 
 function send(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body)
@@ -40,22 +40,15 @@ function fail(res: ServerResponse, code: ApiErrorCode, message: string, extra: R
   send(res, STATUS[code], { ok: false, error: { code, message, ...extra } })
 }
 
-/** Host name part of a Host header value (keeps IPv6 brackets). */
-function hostName(value: string): string {
-  const v = value.trim().toLowerCase()
-  if (v.startsWith('[')) return v.slice(0, v.indexOf(']') + 1)
-  const i = v.lastIndexOf(':')
-  return i >= 0 ? v.slice(0, i) : v
-}
-
 /** Reject requests whose Host is not loopback or whose Origin is foreign. */
 export function checkOrigin(req: IncomingMessage): boolean {
-  const host = String(req.headers.host ?? '')
-  if (host === '' || !LOOPBACK.has(hostName(host))) return false
+  const host = String(req.headers.host ?? '').trim()
+  if (!LOOPBACK.test(host)) return false
   const origin = req.headers.origin
-  if (origin === undefined) return true
   try {
-    return new URL(String(origin)).host.toLowerCase() === host.trim().toLowerCase()
+    const scheme = (req.socket as { encrypted?: boolean } | undefined)?.encrypted ? 'https' : 'http'
+    const expected = new URL(`${scheme}://${host}`).origin
+    return origin === undefined || origin.toLowerCase() === expected
   } catch {
     return false
   }
@@ -63,7 +56,7 @@ export function checkOrigin(req: IncomingMessage): boolean {
 
 async function readBody(req: IncomingMessage, limit: number): Promise<unknown> {
   const type = String(req.headers['content-type'] ?? '')
-  if (!type.toLowerCase().startsWith('application/json')) throw new StorageError('invalid_input', '请求必须是 application/json')
+  if (type.split(';', 1)[0]!.trim().toLowerCase() !== 'application/json') throw new StorageError('invalid_input', '请求必须是 application/json')
   const declared = Number(req.headers['content-length'])
   if (Number.isFinite(declared) && declared > limit) throw new StorageError('too_large', '请求体过大')
   const chunks: Buffer[] = []

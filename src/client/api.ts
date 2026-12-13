@@ -21,9 +21,13 @@ export class ApiError extends Error {
 async function call<T>(path: string, body?: unknown, init: { keepalive?: boolean } = {}): Promise<T> {
   let res: Response
   try {
+    // Fetch caps outstanding keepalive bodies at 64 KiB, not 64K UTF-16 characters.
+    const payload = body === undefined ? undefined : JSON.stringify(body)
+    const keepalive = init.keepalive === true && payload !== undefined && payload.length < 60_000
+      && new TextEncoder().encode(payload).byteLength < 60_000
     res = await fetch(ROUTE_PREFIX + path, body === undefined
       ? { cache: 'no-store' }
-      : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive: init.keepalive === true })
+      : { method: 'POST', headers: { 'content-type': 'application/json' }, body: payload, keepalive })
   } catch (error) {
     throw new ApiError('network', '无法连接到思维导图服务：' + (error instanceof Error ? error.message : String(error)))
   }

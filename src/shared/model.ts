@@ -237,8 +237,9 @@ export function validateDoc(value: unknown): string | null {
   if (doc.schema !== 1) return 'unsupported schema'
   if (typeof doc.id !== 'string' || !ID_RE.test(doc.id)) return 'invalid document id'
   if (typeof doc.title !== 'string') return 'invalid title'
-  if (typeof doc.revision !== 'number' || !Number.isInteger(doc.revision) || doc.revision < 0) return 'invalid revision'
-  if (typeof doc.nodes !== 'object' || doc.nodes === null) return 'invalid nodes'
+  if (!Number.isSafeInteger(doc.revision) || doc.revision < 0) return 'invalid revision'
+  if (typeof doc.nodes !== 'object' || doc.nodes === null || Array.isArray(doc.nodes)) return 'invalid nodes'
+  if (typeof doc.rootId !== 'string' || !Object.hasOwn(doc.nodes, doc.rootId)) return 'root node missing'
   if (doc.view !== undefined && (typeof doc.view !== 'object' || doc.view === null)) return 'invalid view'
   const root = doc.nodes[doc.rootId]
   if (root === undefined) return 'root node missing'
@@ -249,7 +250,8 @@ export function validateDoc(value: unknown): string | null {
     if (seen.has(id)) return `node ${id} is referenced more than once`
     seen.add(id)
     const node = doc.nodes[id]
-    if (node === undefined) return `dangling child reference ${id}`
+    if (!Object.hasOwn(doc.nodes, id) || node === undefined) return `dangling child reference ${id}`
+    if (node === null || typeof node !== 'object' || Array.isArray(node)) return `invalid node ${id}`
     if (node.id !== id) return `node key mismatch ${id}`
     if (typeof node.text !== 'string') return `node ${id} has no text`
     if (node.note !== undefined && typeof node.note !== 'string') return `node ${id} has an invalid note`

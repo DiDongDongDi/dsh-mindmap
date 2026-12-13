@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEven
 import { flatten, type DocMeta, type Library, type OutlineDoc } from '../shared/model.ts'
 import type { SearchHit } from '../shared/search.ts'
 import { api } from './api.ts'
-import { sortDocs, type SortKey } from './docUtils.ts'
+import { canDropDoc, sortDocs, type SortKey, type WorkspaceTarget } from './docUtils.ts'
 import { renderInline } from './inline.tsx'
 import { Icon, relTime, useDialogs, type MenuEntry, type MenuState } from './ui.tsx'
 import { groupByWorkspace, type Workspace, type WorkspaceGroup } from './workspaces.ts'
@@ -32,10 +32,8 @@ function lsSet(key: string, value: string): void {
 }
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
-type Drag = { kind: 'doc'; id: string } | null
-
 /** Workspace assignment sent to the host. */
-export interface WorkspaceTarget { workspaceId: string | null; workspaceName?: string }
+export type { WorkspaceTarget } from './docUtils.ts'
 const target = (g: WorkspaceGroup): WorkspaceTarget => (g.id === null ? { workspaceId: null } : { workspaceId: g.id, workspaceName: g.name })
 
 export interface SidebarProps {
@@ -51,9 +49,9 @@ export interface SidebarProps {
   onTrash(id: string): Promise<void>
   onRefresh(): Promise<Library | null>
   onMenu(m: MenuState): void
-  onImport(): void
+  onImport(where?: WorkspaceTarget): void
   onBackups(): void
-  onChanged(lib: Library): void
+  onRestored(meta: DocMeta): void
 }
 
 /** Left document navigator. */
@@ -67,7 +65,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
   const [showTrash, setShowTrash] = useState(false)
   const [sort, setSortState] = useState<SortKey>(() => { const v = lsGet(LS_SORT); return v === 'title' || v === 'created' ? v : 'updated' })
   const [over, setOver] = useState<string | null>(null)
-  const drag = useRef<Drag>(null)
+  const drag = useRef<string | null>(null)
   const lib = props.library
   const propsRef = useRef(props)
   propsRef.current = props
@@ -128,7 +126,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
       ...(g !== undefined ? [{ kind: 'label', label: '新建到「' + g.name + '」' } as MenuEntry] : []),
       { label: '空白文档', onSelect: () => props.onCreate(where) },
       { label: '从粘贴的 Markdown 新建…', onSelect: () => void newFromMarkdown(where) },
-      { label: '导入文件（.md / .opml）…', onSelect: props.onImport },
+      { label: '导入文件（.md / .opml）…', onSelect: () => props.onImport(where) },
       // From the header: empty workspaces are not listed, so offer them here.
       ...(g === undefined && groups.some(w => w.id !== null) ? [
         { kind: 'sep' } as MenuEntry,
@@ -166,28 +164,23 @@ export function Sidebar(props: SidebarProps): ReactNode {
   }
 
   // ---------- drag & drop (documents onto a workspace group) ----------
-  const startDrag = (e: DragEvent, d: NonNullable<Drag>, label: string): void => {
-    drag.current = d
+  const startDrag = (e: DragEvent, d: DocMeta): void => {
+    drag.current = d.id
     e.dataTransfer.effectAllowed = 'move'
     e.dataTransfer.setData(DRAG_DOC, d.id)
-    e.dataTransfer.setData('text/plain', label)
-  }
-  const canDrop = (g: WorkspaceGroup): boolean => {
-    const d = drag.current
-    return d !== null && groupOf.has(d.id) && groupOf.get(d.id) !== gKey(g.id)
+    e.dataTransfer.setData('text/plain', d.title)
   }
   const dropProps = (g: WorkspaceGroup) => {
     const key = 'g:' + gKey(g.id)
     return {
-      onDragOver: (e: DragEvent) => { if (!canDrop(g)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (over !== key) setOver(key) },
+      onDragOver: (e: DragEvent) => { if (!canDropDoc(drag.current, groupOf, gKey(g.id))) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (over !== key) setOver(key) },
       onDragLeave: (e: DragEvent) => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) setOver(o => (o === key ? null : o)) },
       onDrop: (e: DragEvent) => {
-        const d = drag.current
-        drag.current = null
-        setOver(null)
-        if (d === null || !canDrop(g)) return
+        const id = drag.current
+        endDrag()
+        if (id === null || !canDropDoc(id, groupOf, gKey(g.id))) return
         e.preventDefault()
-        void moveDoc(d.id, g)
+        void moveDoc(id, g)
       },
     }
   }
@@ -222,7 +215,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
         else if (e.key === 'Delete') { e.preventDefault(); void props.onTrash(m.id) }
       }}
       onDoubleClick={() => setRenaming(rk)}
-      onDragStart={e => startDrag(e, { kind: 'doc', id: m.id }, m.title)} onDragEnd={endDrag}
+      onDragStart={e => startDrag(e, m)} onDragEnd={endDrag}
       onContextMenu={e => { e.preventDefault(); docMenu(m, e.clientX, e.clientY, rk) }}>
       {renaming === rk ? (
         <RenameInput value={m.title} onDone={(title, byKey) => { setRenaming(null); if (byKey) refocusRow(rk); if (title !== null && title.trim().length > 0 && title.trim() !== m.title) void props.onPatch(m.id, { title: title.trim() }) }} />
@@ -277,7 +270,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
   }
 
   const restoreDoc = async (m: DocMeta): Promise<void> => {
-    try { const meta = await api.restore(m.id); if (lib !== null) props.onChanged({ ...lib, docs: lib.docs.map(d => (d.id === m.id ? meta : d)) }); dialogs.toast('已恢复「' + m.title + '」') } catch (error) { dialogs.toast('恢复失败：' + errText(error)) }
+    try { props.onRestored(await api.restore(m.id)); dialogs.toast('已恢复「' + m.title + '」') } catch (error) { dialogs.toast('恢复失败：' + errText(error)) }
   }
   const purgeDoc = async (m: DocMeta): Promise<boolean> => {
     const ok = await dialogs.confirm({ title: '永久删除「' + m.title + '」？', message: '删除前会自动做一份备份，可在「备份」里找回。', ok: '永久删除', danger: true })
@@ -366,7 +359,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
         )}
       </div>
       <div className="mm-side-foot">
-        <button type="button" className="mm-btn" onClick={props.onImport}><Icon name="upload" size={14} />导入</button>
+        <button type="button" className="mm-btn" onClick={() => props.onImport()}><Icon name="upload" size={14} />导入</button>
         <button type="button" className="mm-btn" onClick={props.onBackups}><Icon name="backup" size={14} />备份</button>
       </div>
     </aside>

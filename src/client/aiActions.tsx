@@ -6,19 +6,62 @@
  * so it is saved and undoable.
  * @module dsh-mindmap/client/aiActions
  */
-import { useCallback, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { OutlineDoc } from '../shared/model.ts'
 import { bindSession, nodeRef, pendingAi, reviewAi, unbindSession } from '../shared/aiOps.ts'
 import { api, ApiError } from './api.ts'
 import { reviewMenu } from './ai.ts'
 import { bridge, onBridge, type ChatBridge, type HostBridge } from './bridge.ts'
-import { nodeLabel, nodeQuote, nodeSessionPrompt } from './nodeSession.ts'
+import { nodeLabel, nodePath, nodeQuote, nodeSessionPrompt } from './nodeSession.ts'
 import type { DocumentState } from './useDocument.ts'
 import type { DialogApi, MenuEntry, MenuState } from './ui.tsx'
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const KIND_LABEL = { added: '新增', edited: '修改', deleted: '删除' } as const
-const LIST_LIMIT = 30
+
+function ReviewPanel({ doc, list, reveal, decide }: {
+  doc: OutlineDoc
+  list: ReturnType<typeof pendingAi>
+  reveal(id: string): void
+  decide(ids: string[], decision: 'accept' | 'reject'): void
+}): ReactNode {
+  const [index, setIndex] = useState(0)
+  const { id, kind } = list[index]!
+  const n = doc.nodes[id]!
+  const m = n.ai!
+  const check = (v?: boolean | null) => v == null ? '非待办' : v ? '已完成' : '未完成'
+  const content = (label: string, text: string, note?: string, checked?: boolean | null) => (
+    <div className="mm-ai-version">
+      <strong>{label} · {check(checked)}</strong>
+      <div>{text || '（空节点）'}</div>
+      {note ? <div>备注：{note}</div> : null}
+    </div>
+  )
+  return (
+    <div className="mm-ai-review">
+      <div className="mm-ai-controls">
+        <button className="mm-btn mm-mini" disabled={!index} onClick={() => setIndex(index - 1)}>上一处</button>
+        <span aria-live="polite">{index + 1} / {list.length} · {KIND_LABEL[kind]}</span>
+        <button className="mm-btn mm-mini" disabled={index === list.length - 1} onClick={() => setIndex(index + 1)}>下一处</button>
+      </div>
+      <button className="mm-link-btn" onClick={() => reveal(id)}>定位：{nodePath(doc, id)}</button>
+      <div key={id} className="mm-ai-versions" tabIndex={0}>
+        {m.prevText !== undefined ? content('原内容', m.prevText, m.prevNote, m.prevChecked) : null}
+        {content(kind === 'deleted' ? '待删除' : '建议内容', n.text, n.note, n.checked)}
+      </div>
+      {kind === 'deleted' ? <div>接受将删除此节点及其全部子节点。</div> : null}
+      {kind === 'added' && n.children.length > 0 ? <div>拒绝会一并撤回下级新增，保留人工内容及其路径。</div> : null}
+      <div className="mm-ai-controls">
+        <button className="mm-btn mm-primary" onClick={() => decide([id], 'accept')}>接受此处</button>
+        <button className="mm-btn" onClick={() => decide([id], 'reject')}>拒绝此处</button>
+      </div>
+      {list.length > 1 ? <div className="mm-ai-controls">
+        <button className="mm-btn mm-mini" onClick={() => decide(list.map(p => p.id), 'accept')}>全部接受（{list.length}）</button>
+        <button className="mm-btn mm-mini" onClick={() => decide(list.map(p => p.id), 'reject')}>全部拒绝（{list.length}）</button>
+      </div> : null}
+    </div>
+  )
+}
 
 /** Current host bridge (re-renders when the client entry replaces it). */
 export function useBridge(): HostBridge {
@@ -123,7 +166,10 @@ export function useAiActions(input: AiActionsInput): AiActions {
     const { doc, chat } = ref.current
     const h = hostRef.current
     if (doc === null) return []
-    const items: MenuEntry[] = [...reviewMenu(doc, id, applyWithUndo)]
+    const items: MenuEntry[] = reviewMenu(doc, id, (next, message) => {
+      if (ref.current.state.doc !== doc) return ref.current.dialogs.toast('文档已更新，请重新审阅')
+      applyWithUndo(next, message)
+    })
     if (items.length > 0) items.push({ kind: 'sep' })
     items.push({ kind: 'label', label: 'AI 与会话' })
     if (h.newSession !== undefined) items.push({ label: '以此节点新建会话', onSelect: () => void startSession(id) })
@@ -147,21 +193,18 @@ export function useAiActions(input: AiActionsInput): AiActions {
 
   const pendingList = useMemo(() => (input.doc === null ? [] : pendingAi(input.doc)), [input.doc])
 
-  const pendingMenu = useCallback((x: number, y: number): void => {
-    const { doc, reveal } = ref.current
+  const pendingMenu = useCallback((_x: number, _y: number): void => {
+    const { doc, dialogs, reveal } = ref.current
     if (doc === null) return
     const list = pendingAi(doc)
-    if (list.length === 0) return
-    const ids = list.map(p => p.id)
-    const items: MenuEntry[] = [{ kind: 'label', label: list.length + ' 处 AI 修改待审阅' }]
-    for (const p of list.slice(0, LIST_LIMIT)) {
-      items.push({ label: '[' + KIND_LABEL[p.kind] + '] ' + nodeLabel(doc, p.id).slice(0, 40), onSelect: () => reveal(p.id) })
-    }
-    if (list.length > LIST_LIMIT) items.push({ kind: 'label', label: '……还有 ' + (list.length - LIST_LIMIT) + ' 处' })
-    items.push({ kind: 'sep' })
-    items.push({ label: '全部接受', onSelect: () => { const cur = ref.current.state.doc; if (cur !== null) applyWithUndo(reviewAi(cur, ids, 'accept'), '已接受全部 AI 修改，可撤销') } })
-    items.push({ label: '全部拒绝', danger: true, onSelect: () => { const cur = ref.current.state.doc; if (cur !== null) applyWithUndo(reviewAi(cur, ids, 'reject'), '已拒绝全部 AI 修改，可撤销') } })
-    ref.current.onMenu({ x, y, items })
+    if (!list.length) return
+    dialogs.show({ title: `审阅 AI 修改（${list.length}）`, body: close => (
+      <ReviewPanel doc={doc} list={list} reveal={id => { close(); reveal(id) }} decide={(ids, decision) => {
+        close()
+        if (ref.current.state.doc !== doc) return dialogs.toast('文档已更新，请重新审阅')
+        applyWithUndo(reviewAi(doc, ids, decision), (decision === 'accept' ? '已接受' : '已拒绝') + ' AI 修改，可撤销')
+      }} />
+    ) })
   }, [applyWithUndo])
 
   return { extraMenu, sessionsMenu, pending: pendingList.length, pendingMenu }

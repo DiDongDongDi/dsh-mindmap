@@ -1,6 +1,6 @@
 # dsh-mindmap（思维导图）
 
-[DeepSeek Harness](https://github.com/deepseek-ai)（DSH）的**大纲笔记与思维导图插件**：用键盘快速写多级大纲，一键切换为同一份文档的实时思维导图，数据以本地文件保存，自动保存并定期备份。
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的**大纲笔记与思维导图插件**：用键盘快速写多级大纲，一键切换为同一份文档的实时思维导图，数据以本地文件保存，自动保存并定期备份。
 
 **零配置**：安装后在侧边栏打开「思维导图」即可使用，无需账号、Token 或额外服务。
 
@@ -18,6 +18,10 @@
 - **导入导出**：导入 Markdown、OPML；导出 Markdown、OPML、PNG、SVG（整篇或聚焦的子树）。
 - **存储**：停止输入 800 ms 后自动保存，切换文档 / 离开页面时立即保存；原子写入；修订号冲突检测；每日自动备份（保留 14 份），可手动备份、下载、原子恢复；其他标签页的修改会自动同步。
 - **AI 与会话**：注册 Agent 工具 `mindmap`（list / read / search / apply），模型可读取并修改文档，且全部留痕：新增节点绿条，修改节点黄条（悬停看原文），删除只做标记（红色删除线，子树保留）。可按节点、子树或在待审徽标里一次性接受 / 拒绝，均可撤销。节点菜单「以此节点新建会话」会新建会话并预填节点路径、子树内容和 `mindmap://文档/节点` 引用，同时把会话绑定到节点（💬N 徽标）；「插入到对话」把节点引用到输入框；「复制 AI 引用 / 复制文档文件路径」。右侧栏「思维导图」标签页（会话标题栏按钮打开）让导图和对话并排显示。AI 与其他标签页的修改实时三方合并，不再弹冲突。
+
+### 0.4.0 更新
+
+切换文档时会尝试合并保存冲突；恢复备份前会检查快照完整性。AI 待审项可分页，能看到变更前后的内容。Agent 可用子树引用限定范围，并传入上一次 `read` 返回修订号作为 `ifRevision`；过期或越界的批次会整批拒绝。拒绝 AI 新增的分支时会保留后来移入的人工内容。详见[版本记录](CHANGELOG.md#040)。自动保存不等于离线草稿功能。
 
 ## 环境要求
 
@@ -37,7 +41,7 @@ dsh plugin --profile desktop add @huoweifang/dsh-mindmap
 从 GitHub 安装（固定到 tag；仓库提交了 `lib/`，安装时不需要构建）：
 
 ```sh
-dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.3.0
+dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.4.0
 ```
 
 重启 DSH，侧边栏出现「思维导图」。
@@ -46,7 +50,7 @@ dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.3.0
 
 ```sh
 dsh plugin --profile desktop add @huoweifang/dsh-mindmap@latest          # npm
-dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.3.0   # GitHub
+dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.4.0   # GitHub
 ```
 
 npm 安装的版本也可以在 DSH 插件管理里更新。更新后重启 DSH。
@@ -85,9 +89,9 @@ npm run e2e         # 无头端到端测试（Chromium/Edge，路径用 EDGE_PAT
 
 ## 发布
 
-1. 修改 `package.json` 的 `version` 和 `CHANGELOG.md`，运行 `npm run check` 后提交。
-2. `git tag v<版本> && git push origin v<版本>`。
-3. Release 工作流校验 tag 与 `package.json` 一致，重新构建，带 provenance 发布到 npm（预发布版用 `next` 标签），并创建附带 tarball 的 GitHub Release。需要仓库 secret `NPM_TOKEN`。
+1. 运行 `npm version <版本> --no-git-tag-version` 同步包版本和 lockfile，更新 `CHANGELOG.md`。执行 `npm run check`、`npm run pack:check` 和 `npm run e2e`，将构建后的 `lib/` 与源码一并提交。
+2. 先推送版本提交，再推送与版本一致的标签：`git tag v<版本>` 和 `git push origin v<版本>`。
+3. Release 工作流使用 npm Trusted Publishing（OIDC，不需要 npm Token）。正式版发布到 `latest`，预发布版发布到 `next`，并在 GitHub Release 附上安装包。手动运行工作流只检查授权。
 
 ## 许可证
 

@@ -109,21 +109,34 @@ const TOKEN_RE = /[\u2e80-\u9fff\uac00-\ud7af\uff00-\uffef]|[^\s\u2e80-\u9fff\ua
 
 /** Wrap a text into lines no wider than MAX_TEXT_W. */
 export function wrap(text: string, measure: Measure, bold: boolean, size = FONT_SIZE): string[] {
+  return wrapPlain(plainText(text), measure, bold, size, Infinity)
+}
+
+/** Layout needs just one overflow line to detect clipping. Public wrap remains unbounded. */
+function wrapPlain(text: string, measure: Measure, bold: boolean, size: number, limit: number): string[] {
   const out: string[] = []
   const m = (s: string): number => measure(s, bold, size)
-  for (const para of plainText(text).split('\n')) {
+  for (const para of text.split('\n', limit === Infinity ? undefined : limit)) {
+    if (out.length >= limit) break
     if (m(para) <= MAX_TEXT_W) { out.push(para); continue }
     let line = ''
-    for (let token of para.match(TOKEN_RE) ?? []) {
-      if (line.length > 0 && m(line + token) > MAX_TEXT_W) {
+    for (const match of para.matchAll(TOKEN_RE)) {
+      let token = match[0]
+      if (m(line + token) <= MAX_TEXT_W) { line += token; continue }
+      if (line.length > 0) {
         out.push(line.trimEnd())
+        if (out.length >= limit) return out
         line = ''
         token = token.trimStart()
+        if (m(token) <= MAX_TEXT_W) { line = token; continue }
       }
-      if (m(line + token) <= MAX_TEXT_W) { line += token; continue }
       // A token wider than a whole line (long URL, no spaces): split by character.
       for (const ch of token) {
-        if (m(line + ch) > MAX_TEXT_W && line.length > 0) { out.push(line); line = '' }
+        if (line.length > 0 && m(line + ch) > MAX_TEXT_W) {
+          out.push(line)
+          if (out.length >= limit) return out
+          line = ''
+        }
         line += ch
       }
     }
@@ -176,10 +189,15 @@ export function layoutMap(doc: OutlineDoc, rootId: string, rootLabel: string, me
     const fs = isRoot ? ROOT_FONT_SIZE : FONT_SIZE
     const lh = isRoot ? ROOT_LINE_H : LINE_H
     const label = isRoot ? rootLabel : n.text
-    const { lines, clipped } = ellipsize(wrap(label.length > 0 ? label : ' ', measure, isRoot, fs), measure, isRoot, fs)
+    const full = plainText(label)
+    const text = label.length === 0 ? ' ' : full
+    const singleWidth = text.includes('\n') ? Infinity : measure(text, isRoot, fs)
+    const { lines, clipped } = singleWidth <= MAX_TEXT_W
+      ? { lines: [text], clipped: false }
+      : ellipsize(wrapPlain(text, measure, isRoot, fs, MAX_LINES + 1), measure, isRoot, fs)
     const check = !isRoot && typeof n.checked === 'boolean' ? n.checked : null
-    let textW = 24
-    for (const l of lines) textW = Math.max(textW, measure(l, isRoot, fs))
+    let textW = singleWidth <= MAX_TEXT_W ? Math.max(24, singleWidth) : 24
+    if (singleWidth > MAX_TEXT_W) for (const l of lines) textW = Math.max(textW, measure(l, isRoot, fs))
     const w = Math.ceil(textW) + PAD_X * 2 + (check !== null ? CHECK_W : 0)
     const h = lines.length * lh + PAD_Y * 2
     const collapsed = !isRoot && n.children.length > 0 && (n.collapsed === true || (override !== null && override.has(it.id)))
@@ -187,7 +205,7 @@ export function layoutMap(doc: OutlineDoc, rootId: string, rootLabel: string, me
     const up = it.parent >= 0 ? nodes[it.parent]!.ai : null
     const ai = n.ai?.kind === 'deleted' ? 'deleted' : up === 'deleted' || up === 'gone' ? 'gone' : n.ai?.kind ?? null
     const m: MapNode = {
-      id: it.id, depth: it.depth, x: 0, y: 0, w, h, lines, full: plainText(label), clipped,
+      id: it.id, depth: it.depth, x: 0, y: 0, w, h, lines, full, clipped,
       parent: it.parent >= 0 ? nodes[it.parent]!.id : null, kids: [], hasKids: n.children.length > 0,
       collapsed, hidden: 0, done: n.checked === true, ai, aiTip: aiTip(n), check, side: 1, branch: -1, fs, lh,
     }

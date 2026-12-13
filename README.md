@@ -1,6 +1,6 @@
 # dsh-mindmap
 
-An **outliner and mind-map plugin** for [DeepSeek Harness](https://github.com/deepseek-ai) (DSH): write a nested outline with keyboard-first editing, switch to a live mind map of the same document, and keep everything in local files with autosave and backups.
+An **outliner and mind-map plugin** for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH): write a nested outline with keyboard-first editing, switch to a live mind map of the same document, and keep everything in local files with autosave and backups.
 
 **Zero configuration**: install and open 思维导图 in the sidebar. No account, token or extra service required.
 
@@ -18,6 +18,10 @@ An **outliner and mind-map plugin** for [DeepSeek Harness](https://github.com/de
 - **Import / export** — import Markdown and OPML; export Markdown, OPML, PNG and SVG (whole document or the focused subtree).
 - **Storage** — autosave 800 ms after typing stops and immediately on document switch / page hide; atomic writes; revision-based conflict detection; daily automatic backups (14 kept), manual backup, download and atomic restore; edits in another tab are picked up automatically.
 - **AI and sessions** — an agent tool `mindmap` (list / read / search / apply) lets the model read documents and edit them with visible traces: added nodes get a green bar, edited nodes an amber bar with the original on hover, deletions are only marked (red strikethrough, subtree kept). Review per node, per subtree or all at once from the pending badge; every review is undoable. Node menu → 以此节点新建会话 opens a new session pre-filled with the node path, subtree and a `mindmap://doc/node` reference, and binds it to the node (💬N badge). 插入到对话 quotes a node into the composer; 复制 AI 引用 / 复制文档文件路径 copy a reference or the JSON path. A **思维导图** tab in the right sidebar (session header button) shows the map next to the conversation. Edits from the AI and from other tabs are merged live (three-way) instead of raising a conflict.
+
+### 0.4.0 highlights
+
+Version 0.4.0 improves conflict handling on document switch, checks backup completeness before restore, and adds paged AI review with before/after values. Agents can use a subtree reference and pass `ifRevision` from the preceding `read`; stale or out-of-scope batches are rejected without partially applying them. Rejecting an AI-added branch preserves human content added afterwards. See the [changelog](CHANGELOG.md#040). Automatic save is not an offline draft store.
 
 ## Requirements
 
@@ -37,7 +41,7 @@ dsh plugin --profile desktop add @huoweifang/dsh-mindmap
 From GitHub (pin a tag; `lib/` is committed, so no build step runs on install):
 
 ```sh
-dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.3.0
+dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.4.0
 ```
 
 Restart DSH. A **思维导图** entry appears in the sidebar.
@@ -46,7 +50,7 @@ Restart DSH. A **思维导图** entry appears in the sidebar.
 
 ```sh
 dsh plugin --profile desktop add @huoweifang/dsh-mindmap@latest          # npm
-dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.3.0   # GitHub
+dsh plugin --profile desktop add github:IsaacHuo/dsh-mindmap#v0.4.0   # GitHub
 ```
 
 npm installs can also be updated from the DSH plugin manager. Restart DSH afterwards.
@@ -85,9 +89,9 @@ The client does not bundle React — the DSH page provides it. `lib/` is committ
 
 ## Release
 
-1. Update `version` in `package.json` and `CHANGELOG.md`, run `npm run check`, commit.
-2. `git tag v<version> && git push origin v<version>`.
-3. The Release workflow checks the tag against `package.json`, rebuilds, publishes to npm with provenance (`next` tag for prereleases) and creates a GitHub Release with the tarball. It needs the `NPM_TOKEN` repository secret.
+1. Bump the package and lockfile with `npm version <version> --no-git-tag-version` and update `CHANGELOG.md`. Run `npm run check`, `npm run pack:check`, and `npm run e2e`; commit the generated `lib/` with the source.
+2. Push the release commit and then its matching tag: `git tag v<version>` and `git push origin v<version>`.
+3. The Release workflow uses npm Trusted Publishing (OIDC, no npm token). It publishes stable tags to `latest`, prereleases to `next`, and creates a GitHub Release with the tarball. Manually running the workflow checks authentication only.
 
 ## License
 

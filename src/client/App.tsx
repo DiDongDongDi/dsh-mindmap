@@ -8,9 +8,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ancestors, flatten, isInSubtree, type Library, type OutlineDoc } from '../shared/model.ts'
 import * as ops from '../shared/ops.ts'
-import { parseMarkdown, toMarkdown } from '../shared/markdown.ts'
-import { parseOpml, toOpml } from '../shared/opml.ts'
-import type { BackupInfo, BackupKind, QuarantinedFile } from '../shared/api.ts'
+import { toMarkdown } from '../shared/markdown.ts'
+import { toOpml } from '../shared/opml.ts'
+import type { BackupInfo, BackupKind, CreateDocBody, QuarantinedFile } from '../shared/api.ts'
 import { api } from './api.ts'
 import { onBroadcast, onServerChange } from './sync.ts'
 import { ROUTE_PREFIX } from '../shared/api.ts'
@@ -18,7 +18,7 @@ import { PendingBadge, useAiActions, useBridge } from './aiActions.tsx'
 import { useWorkspaces } from './useWorkspaces.ts'
 import { groupByWorkspace, migrationPatches, UNASSIGNED, type Workspace } from './workspaces.ts'
 import type { BesideTarget, ChatBridge } from './bridge.ts'
-import { countTree } from './docUtils.ts'
+import { addCreatedDoc, countTree, importDocuments, type WorkspaceTarget } from './docUtils.ts'
 import { Sidebar } from './Sidebar.tsx'
 import { useDocument } from './useDocument.ts'
 import { Outline } from './Outline.tsx'
@@ -205,19 +205,17 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
     })()
   }, [library, known, dialogs])
 
-  const createDoc = useCallback(async (body: { workspaceId?: string | null; workspaceName?: string; markdown?: string; opml?: string; title?: string } = {}) => {
-    try {
-      const r = await api.createDoc(body.workspaceId === undefined ? { ...body, ...defaultWorkspace() } : body)
-      setLibrary(lib => (lib === null ? lib : { ...lib, docs: [...lib.docs, r.meta] }))
-      setActiveId(r.doc.id)
-      setView('outline')
-      setSideOpen(false)
-      return r.doc
-    } catch (error) {
-      dialogs.toast('新建失败：' + errText(error))
-      return null
-    }
-  }, [dialogs, defaultWorkspace])
+  // Propagate creation errors so a failed import cannot be reported as successful.
+  const createAndOpen = useCallback(async (body: CreateDocBody) => {
+    const r = await api.createDoc(body.workspaceId === undefined ? { ...body, ...defaultWorkspace() } : body)
+    setLibrary(lib => addCreatedDoc(lib, r.meta))
+    setActiveId(r.doc.id)
+    setView('outline')
+    setSideOpen(false)
+  }, [defaultWorkspace])
+  const createDoc = (body: CreateDocBody = {}): void => {
+    void createAndOpen(body).catch(error => dialogs.toast('新建失败：' + errText(error)))
+  }
 
   const patchMeta = useCallback(async (id: string, body: { title?: string; favorite?: boolean; workspaceId?: string | null; workspaceName?: string }) => {
     // Renaming the open document goes through the editor so it cannot race the autosave.
@@ -258,7 +256,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
     try {
       const r = await api.createDoc({ copy: mine, title: mine.title + ' 副本', workspaceId: meta?.workspaceId ?? null, ...(meta?.workspaceName !== undefined ? { workspaceName: meta.workspaceName } : {}) })
       state.resolveConflict('theirs')
-      setLibrary(lib => (lib === null ? lib : { ...lib, docs: [...lib.docs, r.meta] }))
+      setLibrary(lib => addCreatedDoc(lib, r.meta))
       setActiveId(r.meta.id)
       dialogs.toast('你的修改已另存为「' + r.meta.title + '」')
     } catch (error) {
@@ -311,27 +309,15 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
 
   // ---------- import ----------
   const fileInput = useRef<HTMLInputElement>(null)
-  const importFiles = useCallback(async (files: FileList | null) => {
-    if (files === null) return
-    for (const file of Array.from(files)) {
-      try {
-        if (file.size > 8 * 1024 * 1024) throw new Error('文件超过 8 MB')
-        const text = await file.text()
-        const base = file.name.replace(/\.[^.]+$/, '')
-        const isOpml = /\.(opml|xml)$/i.test(file.name) || /^\s*<\?xml|^\s*<opml/i.test(text)
-        if (isOpml) {
-          const parsed = parseOpml(text)
-          await createDoc({ opml: text, title: parsed.title ?? base })
-        } else {
-          const parsed = parseMarkdown(text)
-          await createDoc({ markdown: text, title: parsed.title ?? base })
-        }
-        dialogs.toast('已导入「' + file.name + '」')
-      } catch (error) {
-        dialogs.toast('导入失败：' + errText(error))
-      }
-    }
-  }, [createDoc, dialogs])
+  const importTarget = useRef<WorkspaceTarget | null>(null)
+  const chooseFiles = (where?: WorkspaceTarget): void => {
+    importTarget.current = where ?? defaultWorkspace()
+    fileInput.current?.click()
+  }
+  const importFiles = (files: FileList | null): void => {
+    if (files === null || files.length === 0) return
+    void importDocuments(Array.from(files), importTarget.current ?? defaultWorkspace(), createAndOpen).then(message => dialogs.toast(message))
+  }
 
   // ---------- backup ----------
   const openBackups = useCallback(() => {
@@ -386,8 +372,8 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
     <div ref={appRef} className={'mm-app' + (sideOpen ? ' mm-side-open' : '') + (compact !== undefined ? ' mm-compact' : '')} onKeyDown={onKeyDown}>
       <div className="mm-scrim" onClick={() => setSideOpen(false)} />
       {compact !== undefined ? null : <Sidebar library={library} error={libError} activeId={activeId} known={known} onOpen={openDoc} onCreate={(where, markdown) => void createDoc({ ...(where ?? {}), ...(markdown !== undefined ? { markdown } : {}) })}
-        onPatch={patchMeta} onTrash={trashDoc} onRefresh={refreshLibrary} onMenu={setMenu} onImport={() => fileInput.current?.click()} onBackups={openBackups}
-        onChanged={setLibrary} />}
+        onPatch={patchMeta} onTrash={trashDoc} onRefresh={refreshLibrary} onMenu={setMenu} onImport={chooseFiles} onBackups={openBackups}
+        onRestored={meta => setLibrary(lib => lib === null ? lib : { ...lib, docs: lib.docs.map(d => d.id === meta.id ? meta : d) })} />}
       <input ref={fileInput} type="file" accept=".md,.markdown,.txt,.opml,.xml" multiple hidden onChange={e => { void importFiles(e.target.files); e.target.value = '' }} />
       <main className="mm-main">
         <div className="mm-toolbar">
@@ -471,7 +457,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
                 findRequest={findRequest} tagFilter={tagFilter} onTagFilter={setTagFilter}
                 extraMenu={ai.extraMenu} onSessions={ai.sessionsMenu}
                 onFocusTitle={() => {
-                  const el = document.querySelector<HTMLTextAreaElement>('.mm-app .mm-title')
+                  const el = appRef.current?.querySelector<HTMLTextAreaElement>('.mm-title') ?? null
                   if (el !== null) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) }
                 }} />
             </div>

@@ -115,6 +115,7 @@ export function applyAiOps(doc: OutlineDoc, opsIn: readonly unknown[], ctx: { no
   let changed = false
 
   const build = (item: AiAddItem, index: number, depth: number): string => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) throw new AiOpError('child must be an object', index)
     if (depth > 50) throw new AiOpError('children nested deeper than 50 levels', index)
     if (++created > AI_LIMITS.nodes) throw new AiOpError(`at most ${AI_LIMITS.nodes} new nodes per call`, index)
     const n: OutlineNode = { id: newId(), text: text(item.text, 'text', index), children: [], ai: mark('added') }
@@ -139,7 +140,7 @@ export function applyAiOps(doc: OutlineDoc, opsIn: readonly unknown[], ctx: { no
     switch (op.op) {
       case 'add': {
         const pid = op.parentId
-        if (typeof pid !== 'string' || nodes[pid] === undefined) throw new AiOpError(`unknown parentId ${String(pid)}`, index)
+        if (typeof pid !== 'string' || !Object.hasOwn(nodes, pid)) throw new AiOpError(`unknown parentId ${String(pid)}`, index)
         if (underDeletion(view(), pid, parents)) throw new AiOpError('cannot add under a node pending deletion', index)
         const id = build(op as unknown as AiAddItem, index, 0)
         const parent = nodes[pid]!
@@ -153,10 +154,10 @@ export function applyAiOps(doc: OutlineDoc, opsIn: readonly unknown[], ctx: { no
       }
       case 'edit': {
         const id = op.nodeId
-        if (typeof id !== 'string' || nodes[id] === undefined) throw new AiOpError(`unknown nodeId ${String(id)}`, index)
+        if (typeof id !== 'string' || !Object.hasOwn(nodes, id)) throw new AiOpError(`unknown nodeId ${String(id)}`, index)
         if (id === doc.rootId) throw new AiOpError('the root node cannot be edited; rename the document instead', index)
         const cur = nodes[id]!
-        if (cur.ai?.kind === 'deleted') throw new AiOpError('node is pending deletion; it cannot be edited', index)
+        if (underDeletion(view(), id, parents)) throw new AiOpError('node is pending deletion; it cannot be edited', index)
         const t = optText(op.text, 'text', index)
         const note = optText(op.note, 'note', index)
         const checked = optChecked(op.checked, index)
@@ -181,12 +182,14 @@ export function applyAiOps(doc: OutlineDoc, opsIn: readonly unknown[], ctx: { no
       }
       case 'delete': {
         const id = op.nodeId
-        if (typeof id !== 'string' || nodes[id] === undefined) throw new AiOpError(`unknown nodeId ${String(id)}`, index)
+        if (typeof id !== 'string' || !Object.hasOwn(nodes, id)) throw new AiOpError(`unknown nodeId ${String(id)}`, index)
         if (id === doc.rootId) throw new AiOpError('the root node cannot be deleted', index)
         const cur = nodes[id]!
         if (cur.ai?.kind === 'deleted') return
         if (cur.ai?.kind === 'added') {
-          // It never existed for the user: drop it outright.
+          if (subtree(nodes, id).some(key => nodes[key]?.ai?.kind !== 'added' || nodes[key]?.sessions?.length)) {
+            throw new AiOpError('branch contains retained work; ask the user to review it', index)
+          }
           res.removed.push(...removeSubtree(nodes, parents, id))
         } else {
           const extra: Partial<AiMark> = cur.ai?.kind === 'edited' ? { prevText: cur.ai.prevText, prevNote: cur.ai.prevNote, prevChecked: cur.ai.prevChecked } : {}
@@ -204,6 +207,39 @@ export function applyAiOps(doc: OutlineDoc, opsIn: readonly unknown[], ctx: { no
   return { doc: changed ? view() : doc, added: clean(res.added), edited: clean(res.edited), deleted: clean(res.deleted), removed: res.removed }
 }
 
+/** A manual rewrite takes ownership. A later rejection must not undo human input. */
+export function retainManualEdits(before: OutlineDoc, next: OutlineDoc): OutlineDoc {
+  if (before.nodes === next.nodes) return next
+  let nodes: OutlineDoc['nodes'] | undefined
+  for (const id in next.nodes) {
+    const n = next.nodes[id]!
+    const prev = before.nodes[id]
+    if (!n.ai || !prev || prev === n || prev.ai !== n.ai) continue
+    if (n.text === prev.text && n.note === prev.note && n.checked === prev.checked) continue
+    nodes ??= { ...next.nodes }
+    nodes[id] = withoutAi(n)
+  }
+  return nodes ? { ...next, nodes } : next
+}
+
+/** Remove only proposed additions. Keep paths to manual, accepted or bound descendants. */
+function rejectBranch(nodes: OutlineDoc['nodes'], parents: Record<string, string>, id: string): void {
+  const order = [id]
+  for (const key of order) {
+    for (const child of nodes[key]!.children) {
+      if (nodes[child]?.ai?.kind === 'added') order.push(child)
+    }
+  }
+  for (const key of order.reverse()) {
+    const n = nodes[key]!
+    const children = n.children.filter(c => nodes[c] !== undefined)
+    if (children.length || n.sessions?.length) nodes[key] = withoutAi({ ...n, children })
+    else delete nodes[key]
+  }
+  const parent = nodes[parents[id]!]!
+  if (!nodes[id]) nodes[parent.id] = { ...parent, children: parent.children.filter(c => c !== id) }
+}
+
 /** Accept or reject the pending AI changes on `ids` (ids without a mark are skipped). */
 export function reviewAi(doc: OutlineDoc, ids: readonly string[], decision: 'accept' | 'reject'): OutlineDoc {
   const nodes: Record<string, OutlineNode> = { ...doc.nodes }
@@ -214,7 +250,11 @@ export function reviewAi(doc: OutlineDoc, ids: readonly string[], decision: 'acc
     if (n === undefined || n.ai === undefined || id === doc.rootId) continue
     const { kind } = n.ai
     changed = true
-    if ((decision === 'accept' && kind === 'deleted') || (decision === 'reject' && kind === 'added')) {
+    if (decision === 'reject' && kind === 'added') {
+      rejectBranch(nodes, parents, id)
+      continue
+    }
+    if (decision === 'accept' && kind === 'deleted') {
       removeSubtree(nodes, parents, id)
       continue
     }

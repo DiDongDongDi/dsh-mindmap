@@ -126,8 +126,11 @@ export function MindMap(props: MindMapProps): ReactNode {
   const setOverride = (s: ReadonlySet<string>): void => { ovRef.current = { key: viewKey, set: s }; setOvTick(t => t + 1) }
 
   const layout: MapLayout = useMemo(
-    () => layoutMap(doc, rootId, props.rootLabel, measure, { layout: mode, collapsedOverride: override }),
-    [doc, rootId, props.rootLabel, measure, mode, override],
+    // The mounted container supplies its real font in a layout effect. A
+    // fallback layout here would measure the entire tree twice before paint.
+    () => font === '' ? { nodes: [], byId: new Map<string, MapNode>(), width: 0, height: 0, mode }
+      : layoutMap(doc, rootId, props.rootLabel, measure, { layout: mode, collapsedOverride: override }),
+    [doc, rootId, props.rootLabel, font, measure, mode, override],
   )
   const layoutRef = useRef(layout)
   layoutRef.current = layout
@@ -602,7 +605,8 @@ export function MindMap(props: MindMapProps): ReactNode {
       onContextMenu={e => { if ((e.target as Element).closest('[data-map-node]') === null) e.preventDefault() }}>
       <svg {...svgHandlers}>
         <g ref={gRef} transform={tf(v)}>
-          <NodeLayer layout={layout} cull={cull} editingId={editing?.id ?? null} />
+          {/* fitWidth establishes the first cull rect before paint. Never mount an uncropped tree. */}
+          {cull !== null ? <NodeLayer layout={layout} cull={cull} editingId={editing?.id ?? null} /> : null}
           {editNode !== undefined && editBox !== null && editBox.id === editNode.id ? <EditBackdrop n={editNode} box={editBox} />
             : selNode !== undefined && editing === null ? <SelectionRing n={selNode} /> : null}
           {drop !== null ? <DropOverlay drop={drop} layout={layout} /> : null}
@@ -679,19 +683,19 @@ function NodeView(props: { n: MapNode; editing: boolean }): ReactNode {
   )
 }
 
-/** All edges + nodes, culled to `cull` (map coordinates; null = everything). */
-const NodeLayer = memo(function NodeLayer(props: { layout: MapLayout; cull: Rect | null; editingId: string | null }): ReactNode {
+/** All edges + nodes, culled to `cull` in map coordinates. */
+const NodeLayer = memo(function NodeLayer(props: { layout: MapLayout; cull: Rect; editingId: string | null }): ReactNode {
   const { layout, cull } = props
   const edges: ReactNode[] = []
   const items: ReactNode[] = []
   for (const n of layout.nodes) {
     if (n.parent !== null) {
       const p = layout.byId.get(n.parent)!
-      if (cull === null || hits(Math.min(p.x, n.x), Math.min(p.y, n.y), Math.max(p.x + p.w, n.x + n.w), Math.max(p.y + p.h, n.y + n.h), cull)) {
+      if (hits(Math.min(p.x, n.x), Math.min(p.y, n.y), Math.max(p.x + p.w, n.x + n.w), Math.max(p.y + p.h, n.y + n.h), cull)) {
         edges.push(<path key={'e' + n.id} className={'mm-map-edge' + branchCls(n) + (n.depth === 1 ? ' mm-taper' : '')} d={edgeFor(p, n)} />)
       }
     }
-    if (cull !== null && !hits(n.x - STUB, n.y, n.x + n.w + STUB, n.y + n.h, cull)) continue
+    if (!hits(n.x - STUB, n.y, n.x + n.w + STUB, n.y + n.h, cull)) continue
     items.push(<NodeView key={n.id} n={n} editing={props.editingId === n.id} />)
   }
   return <>{edges}{items}</>

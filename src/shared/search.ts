@@ -22,10 +22,12 @@ export interface DocIndex {
   entries: Array<[string, string, string]>
 }
 
-function snippetOf(text: string, at: number, len: number): string {
+function matchingSnippet(text: string, query: string): string | null {
   const flat = text.replace(/\s+/g, ' ')
+  const at = flat.toLowerCase().indexOf(query)
+  if (at < 0) return null
   const start = Math.max(0, at - 24)
-  const end = Math.min(flat.length, at + len + 40)
+  const end = Math.min(flat.length, at + query.length + 40)
   return (start > 0 ? '…' : '') + flat.slice(start, end) + (end < flat.length ? '…' : '')
 }
 
@@ -48,14 +50,12 @@ export function searchIndex(index: DocIndex, title: string, query: string, limit
   const q = query.trim().toLowerCase().replace(/\s+/g, ' ')
   if (q.length === 0 || limit <= 0) return []
   const hits: SearchHit[] = []
-  const ti = title.toLowerCase().indexOf(q)
-  if (ti >= 0) hits.push({ docId: index.docId, title, nodeId: null, snippet: snippetOf(title, ti, q.length) })
+  const titleHit = matchingSnippet(title, q)
+  if (titleHit !== null) hits.push({ docId: index.docId, title, nodeId: null, snippet: titleHit })
   for (const [id, text, note] of index.entries) {
     if (hits.length >= limit) break
-    const at = text.toLowerCase().replace(/\s/g, ' ').indexOf(q)
-    if (at >= 0) { hits.push({ docId: index.docId, title, nodeId: id, snippet: snippetOf(text, at, q.length) }); continue }
-    const nt = note.length > 0 ? note.toLowerCase().replace(/\s/g, ' ').indexOf(q) : -1
-    if (nt >= 0) hits.push({ docId: index.docId, title, nodeId: id, snippet: snippetOf(note, nt, q.length) })
+    const snippet = matchingSnippet(text, q) ?? (note.length > 0 ? matchingSnippet(note, q) : null)
+    if (snippet !== null) hits.push({ docId: index.docId, title, nodeId: id, snippet })
   }
   return hits
 }

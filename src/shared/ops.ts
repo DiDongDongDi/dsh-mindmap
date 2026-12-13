@@ -165,63 +165,60 @@ export function deleteNode(doc: OutlineDoc, id: string): OutlineDoc {
   return patch(doc, [{ ...parent, children: parent.children.filter(c => c !== id) }], subtreeIds(doc, id))
 }
 
-/**
- * Backspace at caret 0. Returns null when nothing should happen.
- * - empty leaf → deleted, caret to the end of `prevVisibleId`;
- * - empty node with children → kept (never silently drop a subtree);
- * - text node whose previous sibling is a leaf or collapsed → text appended to
- *   that sibling, children re-parented after the sibling's own children.
- */
+/** Only join nodes when identity-bound data can survive the operation. */
+function joined(left: OutlineNode, right: OutlineNode, children: string[]): OutlineNode | null {
+  if (left.ai !== undefined || right.ai !== undefined || right.sessions?.length) return null
+  const result: OutlineNode = { ...left, text: left.text + right.text, children }
+  if (right.note) result.note = left.note ? left.note + '\n' + right.note : right.note
+  if (typeof left.checked !== 'boolean' && typeof right.checked === 'boolean') result.checked = right.checked
+  if (left.children.length === 0) result.collapsed = right.collapsed
+  return result
+}
+
+/** Backspace at caret 0: remove a blank leaf, or join the previous visible line. */
 export function backspaceAtStart(doc: OutlineDoc, id: string, prevVisibleId: string | undefined): EditResult | null {
   const n = node(doc, id)
   const parent = parentOf(doc, id)
-  if (parent === undefined) return null
-  if (n.text.length === 0 && n.children.length === 0) {
-    if (prevVisibleId === undefined) return null
-    const next = deleteNode(doc, id)
-    return { doc: next, focusId: prevVisibleId, caret: next.nodes[prevVisibleId]?.text.length ?? 0 }
+  if (parent === undefined || prevVisibleId === undefined) return null
+  const above = doc.nodes[prevVisibleId]
+  if (above === undefined || above.id === doc.rootId || above.id === id) return null
+  if (n.text.length === 0) {
+    if (n.children.length > 0 || n.note || n.ai || n.sessions?.length) return null
+    return { doc: deleteNode(doc, id), focusId: above.id, caret: above.text.length }
   }
   const at = parent.children.indexOf(id)
-  const prevSibling = at > 0 ? node(doc, parent.children[at - 1]!) : undefined
-  if (prevSibling === undefined || (prevSibling.children.length > 0 && !prevSibling.collapsed)) {
-    if (prevVisibleId === undefined) return null
-    const above = doc.nodes[prevVisibleId]
-    if (above === undefined || above.id === doc.rootId) return null
-    if (above.id === parent.id) {
-      // First child: merge into the parent line; own children take its place.
-      const kids = parent.children.slice()
-      kids.splice(at, 1, ...n.children)
-      return { doc: patch(doc, [{ ...parent, text: parent.text + n.text, children: kids }], [id]), focusId: parent.id, caret: parent.text.length }
-    }
-    // Merge into the visible leaf above (e.g. last child of an expanded previous sibling).
-    if (above.children.length > 0) return null
-    const detached = patch(doc, [{ ...parent, children: parent.children.filter(c => c !== id) }], [id])
-    return {
-      doc: patch(detached, [{ ...above, text: above.text + n.text, children: n.children.slice(), collapsed: n.collapsed }]),
-      focusId: above.id,
-      caret: above.text.length,
-    }
+  const prev = at > 0 ? node(doc, parent.children[at - 1]!) : undefined
+  let children: string[]
+  if (above === parent) {
+    if (at !== 0) return null
+    children = [...n.children, ...parent.children.slice(1)]
+  } else {
+    // Filtering can hide intervening siblings. Never join into a hidden row.
+    if (prev === undefined) return null
+    if (above === prev) {
+      if (above.children.length > 0 && !above.collapsed) return null
+    } else if (above.children.length > 0 || !isInSubtree(doc, prev.id, above.id)) return null
+    children = [...above.children, ...n.children]
   }
-  const prev = prevSibling
-  const merged: OutlineNode = { ...prev, text: prev.text + n.text, children: [...prev.children, ...n.children] }
-  return {
-    doc: patch(doc, [merged, { ...parent, children: parent.children.filter(c => c !== id) }], [id]),
-    focusId: prev.id,
-    caret: prev.text.length,
-  }
+  const merged = joined(above, n, children)
+  if (merged === null) return null
+  const changed = [merged]
+  if (above !== parent) changed.push({ ...parent, children: parent.children.filter(c => c !== id) })
+  return { doc: patch(doc, changed, [id]), focusId: above.id, caret: above.text.length }
 }
 
-/** Delete at the end: pull the next sibling's text (and children) in when this node is a leaf. */
+/** Delete at the end: pull the next sibling into a leaf. */
 export function deleteAtEnd(doc: OutlineDoc, id: string): EditResult | null {
   const n = node(doc, id)
   const parent = parentOf(doc, id)
   if (parent === undefined || n.children.length > 0) return null
-  const at = parent.children.indexOf(id)
-  const nextId = parent.children[at + 1]
+  const nextId = parent.children[parent.children.indexOf(id) + 1]
   if (nextId === undefined) return null
   const next = node(doc, nextId)
+  const merged = joined(n, next, next.children.slice())
+  if (merged === null) return null
   return {
-    doc: patch(doc, [{ ...n, text: n.text + next.text, children: next.children.slice(), collapsed: next.collapsed }, { ...parent, children: parent.children.filter(c => c !== nextId) }], [nextId]),
+    doc: patch(doc, [merged, { ...parent, children: parent.children.filter(c => c !== nextId) }], [nextId]),
     focusId: id,
     caret: n.text.length,
   }
@@ -420,9 +417,17 @@ export function outdentMany(doc: OutlineDoc, ids: readonly string[], floorId: st
 
 /** Delete several subtrees. */
 export function deleteMany(doc: OutlineDoc, ids: readonly string[]): OutlineDoc {
-  let cur = doc
-  for (const id of topLevelOf(doc, ids)) cur = deleteNode(cur, id)
-  return cur
+  const removed = new Set<string>()
+  const affected = new Set<OutlineNode>()
+  for (const id of topLevelOf(doc, ids)) {
+    const parent = parentOf(doc, id)
+    if (parent === undefined || removed.has(id)) continue
+    affected.add(parent)
+    for (const child of subtreeIds(doc, id)) removed.add(child)
+  }
+  if (removed.size === 0) return doc
+  const changed = Array.from(affected, n => ({ ...n, children: n.children.filter(c => !removed.has(c)) }))
+  return patch(doc, changed, [...removed])
 }
 
 /** Move a contiguous block of selected siblings up/down by one; no-op for other shapes. */

@@ -34,16 +34,22 @@ export function toMarkdown(doc: OutlineDoc, rootId: string = doc.rootId, title: 
   return lines.join('\n') + '\n'
 }
 
-/**
- * Text that would otherwise be re-read as markup is escaped: leading spaces
- * of an item become &#32; (rendered as spaces) and a leading checkbox gets a
- * backslash; continuation lines that look like a list item, heading, quote or
- * fence get a backslash. The parser undoes exactly these escapes.
- */
+/** Protect leading whitespace from indentation parsing. Encode a literal leading
+ * ampersand too, so an entity pasted as text cannot turn into whitespace. */
+function escapePadding(text: string): string {
+  return text.replace(/^\s*&?/, prefix => prefix.replace(/[\s&]/g, c => `&#${c.charCodeAt(0)};`))
+}
+
+function unescapePadding(text: string): string {
+  return text.replace(/^(?:&#[0-9]{1,5};)+/, prefix => prefix.replace(/&#([0-9]+);/g, (token, code: string) => {
+    const c = String.fromCharCode(Number(code))
+    return /[\s&]/.test(c) && c !== '\r' && c !== '\n' ? c : token
+  }))
+}
+
 function escapeFirst(text: string): string {
-  const lead = /^ +/.exec(text)?.[0].length ?? 0
-  const body = text.slice(lead)
-  return '&#32;'.repeat(lead) + (lead === 0 && /^\[( |x|X)\]/.test(body) ? '\\' : '') + body
+  if (/^(?:\\|\[( |x|X)\])/.test(text)) return '\\' + text
+  return escapePadding(text)
 }
 
 function needsEscape(t: string): boolean {
@@ -51,19 +57,18 @@ function needsEscape(t: string): boolean {
 }
 
 function escapeRest(line: string): string {
-  const t = line.trimStart()
-  return t.length > 0 && needsEscape(t) ? line.slice(0, line.length - t.length) + '\\' + t : line
+  if (line === '') return '&#xA;'
+  return needsEscape(line) && line === line.trimStart() ? '\\' + line : escapePadding(line)
 }
 
 function unescapeFirst(text: string): string {
-  const m = /^(?:&#32;)+/.exec(text)
-  if (m !== null) return ' '.repeat(m[0].length / 5) + text.slice(m[0].length)
-  return /^\\\[( |x|X)\]/.test(text) ? text.slice(1) : text
+  return /^\\(?:\\|\[( |x|X)\])/.test(text) ? text.slice(1) : unescapePadding(text)
 }
 
 function unescapeRest(line: string): string {
+  if (line === '&#xA;') return ''
   const t = line.trimStart()
-  if (!t.startsWith('\\')) return line
+  if (!t.startsWith('\\')) return unescapePadding(line)
   const u = t.slice(1)
   return needsEscape(u) ? line.slice(0, line.length - t.length) + u : line
 }
@@ -75,7 +80,7 @@ export interface ParsedMarkdown {
 }
 
 const LIST_RE = /^(\s*)([-*+]|\d{1,9}[.)])(\s+|$)(.*)$/
-const HEADING_RE = /^(#{1,6})\s+(.*?)\s*#*\s*$/
+const HEADING_RE = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/
 const CHECK_RE = /^\[( |x|X)\](?:\s+|$)([\s\S]*)$/
 const FENCE_RE = /^(```+|~~~+)/
 const QUOTE_RE = /^>\s?(.*)$/
@@ -91,7 +96,7 @@ function addNote(item: TreeItem, text: string, blanks: number): void {
 /** Parse Markdown into tree items. A lone leading H1 becomes the title. */
 export function parseMarkdown(src: string, options: { detectTitle?: boolean } = {}): ParsedMarkdown {
   const detectTitle = options.detectTitle ?? true
-  const lines = src.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n').map(l => l.replace(/\t/g, '    '))
+  const lines = src.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n').map(l => l.replace(/^\s+/, pad => pad.replace(/\t/g, '    ')))
   // Pre-scan with fence tracking so a '# x' inside a code block is not an H1.
   let h1Count = 0
   {

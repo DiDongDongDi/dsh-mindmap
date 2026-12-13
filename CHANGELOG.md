@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0
+
+### Data protection and editing
+- When a document is switched or closed, reconcile edits still in flight with the newest revision before retrying a conflicting save. Validate backup completeness before restoring and preserve data when recovery cannot complete.
+- A failed clipboard write leaves selected rows intact. Outline joins preserve notes and task state and do not erase bound sessions or pending decisions. Focused edits stay in the subtree.
+- Workspace drops and batch imports keep the selected destination and report partial failures. Markdown and OPML round trips handle more boundary cases.
+
+### AI review
+- `mindmap apply` accepts an optional subtree reference and `ifRevision` from `read`. A stale revision, out-of-scope target, or invalid operation rejects the entire batch.
+- Page through pending decisions and compare tracked values before accepting or rejecting. Stale decisions are not applied to newer suggestions. Rejecting an AI-added branch preserves human edits and the paths they need.
+
+### Performance and verification
+- Render only the initial visible map region and avoid repeated text measurements before first paint. Added a repeatable paired benchmark for 100, 500, 1,000 and 5,000 nodes.
+- Covered save conflicts, backup recovery, clipboard failures, and review flows in the automated suite.
+
 ## 0.3.1
 
 工作区 (workspaces)

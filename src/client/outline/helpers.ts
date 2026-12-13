@@ -127,7 +127,7 @@ export function filterRows(doc: OutlineDoc, rootId: string, tag: string, keep: r
 // ---------------------------------------------------------- find/replace
 
 /** One find match in a node's text or note. */
-export interface FindMatch { id: string; field: 'text' | 'note'; start: number; end: number }
+export interface FindMatch { id: string; field: 'text' | 'note'; start: number; end: number; source?: string }
 
 function escapeRe(s: string): string { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
 
@@ -146,47 +146,50 @@ export function findMatches(doc: OutlineDoc, rootId: string, query: string, case
   if (query.length === 0) return out
   for (const r of flatten(doc, rootId, false)) {
     const n = doc.nodes[r.id]!
-    for (const [s, e] of matchRanges(n.text, query, caseSensitive)) out.push({ id: r.id, field: 'text', start: s, end: e })
-    if (n.note !== undefined) for (const [s, e] of matchRanges(n.note, query, caseSensitive)) out.push({ id: r.id, field: 'note', start: s, end: e })
+    for (const [s, e] of matchRanges(n.text, query, caseSensitive)) out.push({ id: r.id, field: 'text', start: s, end: e, source: n.text })
+    if (n.note !== undefined) for (const [s, e] of matchRanges(n.note, query, caseSensitive)) out.push({ id: r.id, field: 'note', start: s, end: e, source: n.note })
   }
   return out
 }
 
-function replaceIn(text: string, ranges: ReadonlyArray<readonly [number, number]>, replacement: string): string {
-  let out = text
-  const sorted = [...ranges].sort((x, y) => y[0] - x[0])
-  for (const [s, e] of sorted) out = out.slice(0, s) + replacement + out.slice(e)
-  return out
+function replaceIn(text: string, matches: FindMatch[], replacement: string): string {
+  const parts: string[] = []
+  let pos = 0
+  for (const m of matches.sort((a, b) => a.start - b.start)) {
+    if (m.start < pos || m.end <= m.start || m.end > text.length || (m.source !== undefined && m.source !== text)) continue
+    parts.push(text.slice(pos, m.start), replacement)
+    pos = m.end
+  }
+  return pos === 0 ? text : parts.join('') + text.slice(pos)
 }
 
 /** Replace one match (no-op if the match is stale). */
 export function replaceMatch(doc: OutlineDoc, m: FindMatch, replacement: string): OutlineDoc {
-  const n = doc.nodes[m.id]
-  if (n === undefined) return doc
-  const src = m.field === 'text' ? n.text : (n.note ?? '')
-  if (m.end > src.length) return doc
-  const next = replaceIn(src, [[m.start, m.end]], replacement)
-  return m.field === 'text' ? ops.setText(doc, m.id, next) : ops.setNote(doc, m.id, next)
+  return replaceAll(doc, [m], replacement)
 }
 
-/** Replace every match in one pass (a single new doc → one undo step). */
+/** One snapshot for every match, even when many nodes change. */
 export function replaceAll(doc: OutlineDoc, matches: readonly FindMatch[], replacement: string): OutlineDoc {
-  const by = new Map<string, Array<[number, number]>>()
+  const by = new Map<string, { text: FindMatch[]; note: FindMatch[] }>()
   for (const m of matches) {
-    const k = m.id + '\u0000' + m.field
-    let list = by.get(k)
-    if (list === undefined) { list = []; by.set(k, list) }
-    list.push([m.start, m.end])
+    let fields = by.get(m.id)
+    if (fields === undefined) { fields = { text: [], note: [] }; by.set(m.id, fields) }
+    fields[m.field].push(m)
   }
-  let cur = doc
-  for (const [k, ranges] of by) {
-    const [id, field] = k.split('\u0000') as [string, 'text' | 'note']
-    const n = cur.nodes[id]
+  let nodes: OutlineDoc['nodes'] | undefined
+  for (const [id, fields] of by) {
+    const n = doc.nodes[id]
     if (n === undefined) continue
-    if (field === 'text') cur = ops.setText(cur, id, replaceIn(n.text, ranges, replacement))
-    else cur = ops.setNote(cur, id, replaceIn(n.note ?? '', ranges, replacement))
+    const text = replaceIn(n.text, fields.text, replacement)
+    const note = replaceIn(n.note ?? '', fields.note, replacement)
+    if (text === n.text && note === (n.note ?? '')) continue
+    nodes ??= { ...doc.nodes }
+    const next = { ...n, text }
+    if (note.length > 0) next.note = note
+    else delete next.note
+    nodes[id] = next
   }
-  return cur
+  return nodes === undefined ? doc : { ...doc, nodes }
 }
 
 /** Ids (under rootId) that must be expanded to reveal 'id'. */

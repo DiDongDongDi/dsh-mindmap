@@ -8,7 +8,7 @@
  * Layout: <dir>/library.json, <dir>/docs/<id>.json, <dir>/backups/*.json
  * @module dsh-mindmap/host/storage
  */
-import { mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
+import { copyFile, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createDoc, ID_RE, itemsDepth, MAX_IMPORT_DEPTH, MAX_TITLE, newId, normalizeTitle, validateDoc, WORKSPACE_ID_RE, type DocMeta, type Folder, type Library, type OutlineDoc, type TreeItem } from '../shared/model.ts'
 import { indexDoc, searchIndex, type DocIndex, type SearchHit } from '../shared/search.ts'
@@ -107,7 +107,10 @@ async function renameRetry(from: string, to: string): Promise<void> {
 }
 
 async function exists(path: string): Promise<boolean> {
-  try { await stat(path); return true } catch { return false }
+  try { await stat(path); return true } catch (error) {
+    if (isEnoent(error)) return false
+    throw error
+  }
 }
 
 function sanitizeMeta(raw: unknown): DocMeta | null {
@@ -223,8 +226,13 @@ export class MindmapStorage {
   }
 
   private async quarantine(file: string, why: string): Promise<void> {
-    const target = file.replace(/\.json$/, `.corrupt-${stamp(this.now(), true)}.json`)
-    await rename(file, target).catch(() => {})
+    let at = this.now()
+    let target: string
+    do {
+      target = file.replace(/\.json$/, `.corrupt-${stamp(at, true)}.json`)
+      at += 1000
+    } while (await exists(target))
+    await renameRetry(file, target)
     this.pendingWarnings.push(`${why}：已隔离为 ${target}`)
     console.warn(`[dsh-mindmap] ${why}; quarantined as ${target}`)
   }
@@ -235,22 +243,40 @@ export class MindmapStorage {
    * completed, so the old documents are put back.
    */
   private async recoverRestore(): Promise<void> {
-    const marker = await readFile(this.restoreMarker, 'utf8').catch(() => null)
+    const marker = await readFile(this.restoreMarker, 'utf8').catch(error => {
+      if (isEnoent(error)) return null
+      throw error
+    })
     if (marker === null) {
+      if (!(await exists(this.docsDir)) && await exists(this.retiredDir)) await renameRetry(this.retiredDir, this.docsDir)
       await rm(this.stagingDir, { recursive: true, force: true })
       await rm(this.retiredDir, { recursive: true, force: true })
       return
     }
     if (await exists(this.stagingDir)) {
-      if (!(await exists(this.docsDir)) && (await exists(this.retiredDir))) await renameRetry(this.retiredDir, this.docsDir)
+      if (!(await exists(this.docsDir))) await renameRetry(this.retiredDir, this.docsDir)
+      // A crash during rollback must never look like a completed swap.
+      await rm(this.restoreMarker, { force: true })
       await rm(this.stagingDir, { recursive: true, force: true })
       this.pendingWarnings.push('上次恢复备份未完成，已回滚到恢复前的状态')
     } else {
+      const pending = JSON.parse(marker)
+      const library = sanitizeLibrary(pending)
+      if (!library || pending.schema !== 1 || library.docs.length !== pending.docs.length || library.folders.length !== pending.folders.length) {
+        throw new StorageError('internal', '恢复标记或文档目录异常，已保留恢复现场')
+      }
+      // Only commit a complete swap. Leave both directories untouched on failure.
+      const files = (await readdir(this.docsDir)).filter(name => /^[a-z0-9-]{6,64}\.json$/.test(name))
+      if (files.length !== library.docs.length) throw new StorageError('internal', '恢复文档数量不匹配，已保留恢复现场')
+      for (const meta of library.docs) {
+        const doc = JSON.parse(await readFile(this.docFile(meta.id), 'utf8'))
+        if (validateDoc(doc) !== null || doc.id !== meta.id) throw new StorageError('internal', '恢复文档异常，已保留恢复现场')
+      }
       await atomicWrite(this.libraryFile, marker)
+      await rm(this.restoreMarker, { force: true })
       await rm(this.retiredDir, { recursive: true, force: true })
       this.pendingWarnings.push('上次恢复备份在中途中断，已完成恢复')
     }
-    await rm(this.restoreMarker, { force: true })
   }
 
   private async load(): Promise<void> {
@@ -263,7 +289,8 @@ export class MindmapStorage {
       library = sanitizeLibrary(JSON.parse(await readFile(this.libraryFile, 'utf8')))
       if (library === null) await this.quarantine(this.libraryFile, 'library.json 结构无效')
     } catch (error) {
-      if (!isEnoent(error)) await this.quarantine(this.libraryFile, 'library.json 无法解析')
+      if (error instanceof SyntaxError) await this.quarantine(this.libraryFile, 'library.json 无法解析')
+      else if (!isEnoent(error)) throw error
     }
     // Reconcile with the document files: a doc file without a library row
     // (crash between the two writes, or a lost library) is re-adopted.
@@ -305,6 +332,7 @@ export class MindmapStorage {
       parsed = JSON.parse(await readFile(file, 'utf8'))
     } catch (error) {
       if (isEnoent(error)) throw new StorageError('not_found', '文档不存在')
+      if (!(error instanceof SyntaxError)) throw error
       await this.quarantine(file, `文档 ${id} 无法解析`)
       throw new StorageError('internal', '文档文件已损坏并已隔离')
     }
@@ -385,6 +413,7 @@ export class MindmapStorage {
     const problem = validateDoc(doc)
     if (problem !== null) throw new StorageError('invalid_input', `文档结构无效：${problem}`)
     await atomicWrite(this.docFile(doc.id), JSON.stringify(doc))
+    this.lastPurgeBackup = null
     this.remember(doc)
     this.emit({ kind: 'doc', docId: doc.id, revision: doc.revision, source: this.source })
   }
@@ -441,12 +470,12 @@ export class MindmapStorage {
       const folderId = this.checkFolder(input.folderId)
       const items = input.items ?? []
       if (itemsDepth(items) > MAX_IMPORT_DEPTH) throw new StorageError('invalid_input', `层级超过 ${MAX_IMPORT_DEPTH} 级，无法导入`)
-      await this.dailyBackup()
       const now = this.now()
       const doc = createDoc(normalizeTitle(input.title), now, items)
-      await this.writeDoc(doc)
       const meta: DocMeta = { id: doc.id, title: doc.title, folderId, workspaceId: null, favorite: false, createdAt: now, updatedAt: now }
       this.assignWorkspace(meta, input.workspaceId, input.workspaceName)
+      await this.dailyBackup()
+      await this.writeDoc(doc)
       this.library.docs.push(meta)
       await this.writeLibrary()
       return { meta: { ...meta }, doc }
@@ -479,7 +508,8 @@ export class MindmapStorage {
   /** Rename / move to folder / (un)favorite. A rename also rewrites the document title. */
   patchMeta(id: string, body: { title?: unknown; folderId?: unknown; workspaceId?: unknown; workspaceName?: unknown; favorite?: unknown }): Promise<{ meta: DocMeta; doc?: OutlineDoc }> {
     return this.serial(async () => {
-      const meta = this.meta(id)
+      const currentMeta = this.meta(id)
+      const meta = { ...currentMeta }
       let doc: OutlineDoc | undefined
       if (body.folderId !== undefined) meta.folderId = this.checkFolder(body.folderId)
       this.assignWorkspace(meta, body.workspaceId, body.workspaceName)
@@ -496,6 +526,7 @@ export class MindmapStorage {
         }
         meta.title = title
       }
+      this.library.docs[this.library.docs.indexOf(currentMeta)] = meta
       await this.writeLibrary()
       return doc === undefined ? { meta: { ...meta } } : { meta: { ...meta }, doc }
     })
@@ -524,7 +555,7 @@ export class MindmapStorage {
   private async purgeIds(ids: readonly string[]): Promise<void> {
     if (ids.length === 0) return
     const last = this.lastPurgeBackup
-    if (last === null || this.now() - last.at > PURGE_BACKUP_DEDUPE_MS) {
+    if (last === null || this.now() - last.at > PURGE_BACKUP_DEDUPE_MS || !(await exists(join(this.backupsDir, last.info.name)))) {
       this.lastPurgeBackup = { at: this.now(), info: await this.backupInternal('purge') }
     }
     const gone = new Set(ids)
@@ -641,7 +672,8 @@ export class MindmapStorage {
   private async snapshot(): Promise<BackupFile> {
     const docs: OutlineDoc[] = []
     for (const meta of this.library.docs) {
-      try { docs.push(this.docs.get(meta.id) ?? await this.readDocFile(meta.id)) } catch { /* skip unreadable */ }
+      // A partial backup must never authorize a destructive restore or purge.
+      docs.push(this.docs.get(meta.id) ?? await this.readDocFile(meta.id))
     }
     return { schema: 1, kind: 'dsh-mindmap-backup', createdAt: this.now(), library: structuredClone(this.library), docs }
   }
@@ -726,34 +758,52 @@ export class MindmapStorage {
         try { raw = JSON.parse(text) } catch { throw new StorageError('invalid_input', '备份文件不是有效 JSON') }
       } else raw = source.data
       const file = raw as BackupFile
-      if (typeof file !== 'object' || file === null || file.kind !== 'dsh-mindmap-backup' || !Array.isArray(file.docs)) {
+      if (typeof file !== 'object' || file === null || file.schema !== 1 || file.kind !== 'dsh-mindmap-backup' || !Array.isArray(file.docs)) {
         throw new StorageError('invalid_input', '不是有效的思维导图备份文件')
       }
       const library = sanitizeLibrary(file.library)
-      if (library === null) throw new StorageError('invalid_input', '备份中的文档库无效')
+      if (library === null || file.library.schema !== 1 || library.docs.length !== file.library.docs.length || library.folders.length !== file.library.folders.length) {
+        throw new StorageError('invalid_input', '备份中的文档库无效')
+      }
       for (const doc of file.docs) {
         const problem = validateDoc(doc)
         if (problem !== null) throw new StorageError('invalid_input', `备份中的文档无效：${problem}`)
       }
       const byId = new Map(file.docs.map(d => [d.id, d]))
-      library.docs = library.docs.filter(d => byId.has(d.id))
+      if (byId.size !== file.docs.length || byId.size !== library.docs.length || library.docs.some(d => !byId.has(d.id))) {
+        throw new StorageError('invalid_input', '备份文档重复或与文档库不匹配')
+      }
       const pre = await this.backupInternal('pre-restore')
 
       await rm(this.stagingDir, { recursive: true, force: true })
       await rm(this.retiredDir, { recursive: true, force: true })
       await mkdir(this.stagingDir, { recursive: true })
+      // Quarantined originals are not part of the backup. Carry them across the swap.
+      for (const name of await readdir(this.docsDir)) {
+        if (/^[a-z0-9-]{6,64}\.corrupt-\d{8}-\d{6}\.json$/.test(name)) {
+          await copyFile(join(this.docsDir, name), join(this.stagingDir, name))
+        }
+      }
       for (const meta of library.docs) await atomicWrite(join(this.stagingDir, `${meta.id}.json`), JSON.stringify(byId.get(meta.id)!))
       const libText = JSON.stringify(library, null, 1)
       await atomicWrite(this.restoreMarker, libText)
-      await renameRetry(this.docsDir, this.retiredDir)
-      await renameRetry(this.stagingDir, this.docsDir)
-      await atomicWrite(this.libraryFile, libText)
-      await rm(this.restoreMarker, { force: true })
-      await rm(this.retiredDir, { recursive: true, force: true })
-
-      this.docs.clear()
-      this.index.clear()
+      try {
+        await renameRetry(this.docsDir, this.retiredDir)
+        await renameRetry(this.stagingDir, this.docsDir)
+        await atomicWrite(this.libraryFile, libText)
+        await rm(this.restoreMarker, { force: true })
+        await rm(this.retiredDir, { recursive: true, force: true })
+      } catch (error) {
+        // Re-run crash recovery before serving another queued operation.
+        this.loading = undefined
+        throw error
+      } finally {
+        this.docs.clear()
+        this.index.clear()
+        this.lastPurgeBackup = null
+      }
       this.library = library
+      this.emit({ kind: 'library' })
       return { docs: library.docs.length, preRestore: pre.name }
     })
   }

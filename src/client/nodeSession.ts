@@ -51,7 +51,7 @@ export function nodeSessionPrompt(doc: OutlineDoc, id: string): string {
     '```',
     ...(sub.cut ? ['', `（内容较长，已截断；完整内容请用 mindmap 工具 read ${ref}）`] : []),
     '',
-    '需要修改导图时请用 mindmap 工具的 apply：你的修改会留痕（新增 / 修改保留原文 / 删除只划线），由我审阅接受或拒绝，不要直接改文件。',
+    `修改前请用 mindmap read 读取 ${ref}，核对已有内容。apply 时用同一引用作为 docId，并传入刚读到的 ifRevision；冲突时重读再判断。修改会留痕，由我审阅，不要直接改文件。`,
     '',
     '我的问题：',
   ].join('\n')

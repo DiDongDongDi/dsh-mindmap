@@ -367,8 +367,9 @@ export function Outline(props: OutlineProps): ReactNode {
       setSel(target !== undefined ? { anchor: target, head: target } : null)
       if (message !== null) dialogsRef.current.toast(message, { label: '撤销', onClick: () => propsRef.current.state.undo() })
     }
-    const copyRows = (ids: readonly string[], cut: boolean): void => {
+    const copyRows = async (ids: readonly string[], cut: boolean): Promise<void> => {
       const d = docRef.current
+      const selection = selRef.current
       const payload = { text: selectionMarkdown(d, ids), json: JSON.stringify(selectionItems(d, ids)) }
       clip.current = payload
       let ok = false
@@ -376,11 +377,18 @@ export function Outline(props: OutlineProps): ReactNode {
       if (!ok || clip.current !== null) {
         // The copy event did not run (no user activation); plain text only.
         clip.current = null
-        void navigator.clipboard?.writeText(payload.text).catch(() => toast('无法写入剪贴板'))
+        try { await navigator.clipboard.writeText(payload.text) }
+        catch { toast('无法写入剪贴板'); return }
       }
       const n = ops.topLevelOf(d, ids).length
-      if (cut) removeRows(ids, '已剪切 ' + n + ' 个节点')
-      else toast('已复制 ' + n + ' 个节点')
+      if (cut) {
+        // A pending clipboard permission prompt may outlive this selection or document.
+        if (docRef.current !== d || treeRef.current === null || selRef.current !== selection) {
+          toast('已复制，文档或选择已变化，未剪切')
+          return
+        }
+        removeRows(ids, '已剪切 ' + n + ' 个节点')
+      } else toast('已复制 ' + n + ' 个节点')
     }
     return {
       startEdit(id, caret) { edit(id, caret) },
@@ -505,7 +513,7 @@ export function Outline(props: OutlineProps): ReactNode {
         if (k === 'Enter') {
           stop()
           const base = start !== end ? ops.setText(d, id, val.slice(0, start) + val.slice(end)) : d
-          const r = ops.splitAt(base, id, start)
+          const r = ops.splitAt(base, id, start, root)
           apply(r.doc, { id: r.focusId, caret: r.caret })
           return
         }
@@ -542,6 +550,10 @@ export function Outline(props: OutlineProps): ReactNode {
         }
         if (k === 'Delete' && start === val.length && end === val.length) {
           const r = ops.deleteAtEnd(d, id)
+          if (r !== null && propsRef.current.tagFilter != null) {
+            const next = nb(id).next
+            if (next === undefined || r.doc.nodes[next] !== undefined) return
+          }
           if (r !== null) { stop(); apply(r.doc, { id: r.focusId, caret: r.caret }) }
           return
         }
@@ -605,7 +617,7 @@ export function Outline(props: OutlineProps): ReactNode {
         if (mod && !e.altKey && lower === 'z') { stop(); if (e.shiftKey) propsRef.current.state.redo(); else propsRef.current.state.undo(); return }
         if (mod && !e.altKey && lower === 'y') { stop(); propsRef.current.state.redo(); return }
         if (mod && !e.altKey && !e.shiftKey && lower === 'a') { stop(); if (o.length > 0) setSel({ anchor: o[0]!, head: o[o.length - 1]! }); return }
-        if (mod && !e.altKey && (lower === 'c' || lower === 'x')) { stop(); copyRows(ids, lower === 'x'); return }
+        if (mod && !e.altKey && (lower === 'c' || lower === 'x')) { stop(); void copyRows(ids, lower === 'x'); return }
         if (k === 'Escape') { stop(); setSel(null); t.blur(); return }
         if (k === 'ArrowUp' || k === 'ArrowDown') {
           const delta = k === 'ArrowUp' ? -1 : 1
@@ -642,6 +654,7 @@ export function Outline(props: OutlineProps): ReactNode {
         const n = d.nodes[id]!
         const act = (fn: () => OutlineDoc, focusId: string = id): void => { const next = fn(); if (next !== docRef.current) apply(next, { id: focusId, caret: 'end' }) }
         const copy = (text: string, done: string): void => {
+          if (!navigator.clipboard) { toast('无法写入剪贴板'); return }
           void navigator.clipboard.writeText(text).then(() => dialogs.toast(done), () => dialogs.toast('无法写入剪贴板'))
         }
         p.onMenu({ x: e.clientX, y: e.clientY, items: [
@@ -738,10 +751,12 @@ export function Outline(props: OutlineProps): ReactNode {
     const onCopy = (e: globalThis.ClipboardEvent): void => {
       const c = clip.current
       if (c === null || e.clipboardData === null) return
-      clip.current = null
-      e.clipboardData.setData('text/plain', c.text)
-      e.clipboardData.setData(NODES_MIME, c.json)
-      e.preventDefault()
+      try {
+        e.clipboardData.setData('text/plain', c.text)
+        e.clipboardData.setData(NODES_MIME, c.json)
+        e.preventDefault()
+        clip.current = null
+      } catch { /* copyRows will try the plain-text fallback. */ }
     }
     const onPaste = (e: globalThis.ClipboardEvent): void => {
       const s = selRef.current

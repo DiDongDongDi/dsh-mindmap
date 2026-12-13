@@ -129,6 +129,15 @@ export function mergeDocs(base: OutlineDoc, mine: OutlineDoc, theirs: OutlineDoc
       if (value !== undefined) (node as unknown as Record<Field, unknown>)[f] = value
     }
     if (typeof node.text !== 'string') node.text = ''
+    // Rejecting a remote suggestion must not roll back concurrent local fields.
+    if (b && m && t?.ai && node.ai === t.ai && t.ai.kind !== 'added') {
+      const mark = { ...t.ai }
+      if (m.text !== b.text) mark.prevText = m.text
+      if (m.note !== b.note) mark.prevNote = m.note ?? ''
+      if (m.checked !== b.checked) mark.prevChecked = m.checked ?? null
+      if (mark.kind === 'edited' && node.text === mark.prevText && (node.note ?? '') === (mark.prevNote ?? '') && (node.checked ?? null) === (mark.prevChecked ?? null)) delete node.ai
+      else node.ai = mark
+    }
     nodes[id] = node
   }
 

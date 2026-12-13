@@ -10,6 +10,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { OutlineDoc } from '../shared/model.ts'
+import { retainManualEdits } from '../shared/aiOps.ts'
 import { History, type Selection } from '../shared/history.ts'
 import { api, ApiError } from './api.ts'
 import { broadcast, onBroadcast, onServerChange } from './sync.ts'
@@ -18,7 +19,34 @@ import { ROUTE_PREFIX } from '../shared/api.ts'
 
 /** Debounce before an autosave. */
 export const SAVE_DELAY_MS = 800
-const KEEPALIVE_LIMIT = 60_000
+
+interface PendingSave { sent: OutlineDoc; request: Promise<OutlineDoc> }
+
+/** Finish a detached draft. An already acknowledged snapshot needs no second write. */
+export async function saveOnClose(base: OutlineDoc, draft: OutlineDoc, pending: PendingSave | null): Promise<OutlineDoc | null> {
+  // Use the raw request: runSave handles errors for the open editor, but once
+  // detached it cannot merge a 409 or see edits made after the request began.
+  for (let attempts = 0; ; attempts++) {
+    try {
+      if (pending === null) return await api.saveDoc({ ...draft, revision: base.revision }, base.revision, true)
+      base = await pending.request
+      if (pending.sent === draft) return null
+    } catch (error) {
+      // A newer draft may already fix a rejected snapshot; even an unchanged
+      // draft gets one close attempt after a transient network failure.
+      if (pending !== null && error instanceof ApiError && error.code !== 'conflict' && (pending.sent !== draft || error.code === 'network')) {
+        pending = null
+        continue
+      }
+      if (!(error instanceof ApiError) || error.code !== 'conflict' || attempts >= 2) throw error
+      const current = error.current
+      if (current === undefined || current.id !== draft.id || current.revision <= base.revision) throw error
+      draft = mergeDocs(base, draft, current).doc
+      base = current
+    }
+    pending = null
+  }
+}
 
 export type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict'
 
@@ -71,7 +99,7 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
   const baseRev = useRef({ rev: 0 })
   /** Last version known to match the server: the merge base for outside edits. */
   const baseDoc = useRef<OutlineDoc | null>(null)
-  const sentRef = useRef<OutlineDoc | null>(null)
+  const pendingSave = useRef<PendingSave | null>(null)
   const dirty = useRef(false)
   const saving = useRef<Promise<void> | null>(null)
   const timer = useRef<number | undefined>(undefined)
@@ -87,17 +115,21 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
   const runSave = useCallback(async (keepalive: boolean): Promise<void> => {
     window.clearTimeout(timer.current)
     timer.current = undefined
-    if (saving.current !== null) { await saving.current; if (dirty.current && !blocked.current) await runSave(keepalive); return }
+    const box = baseRev.current
+    if (saving.current !== null) {
+      await saving.current
+      if (baseRev.current === box && dirty.current && !blocked.current) await runSave(keepalive)
+      return
+    }
     const sent = docRef.current
     if (sent === null || !dirty.current || blocked.current) return
-    const box = baseRev.current
     const body = { ...sent, revision: box.rev }
-    const small = keepalive && JSON.stringify(body).length < KEEPALIVE_LIMIT
     setStatus('saving')
-    sentRef.current = sent
     const task = (async () => {
       try {
-        const saved = await api.saveDoc(body, box.rev, small)
+        const request = api.saveDoc(body, box.rev, keepalive)
+        pendingSave.current = { sent, request }
+        const saved = await request
         box.rev = saved.revision
         onSavedRef.current(saved)
         broadcast({ kind: 'doc', docId: saved.id, revision: saved.revision })
@@ -112,7 +144,7 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
           setStatus('dirty')
         }
       } catch (error) {
-        if (baseRev.current !== box) { console.warn('[dsh-mindmap] save of a closed document failed:', error); return }
+        if (baseRev.current !== box) return // saveOnClose owns the detached request
         if (error instanceof ApiError && error.code === 'conflict' && error.current !== undefined && baseDoc.current !== null && docRef.current !== null && error.current.id === docRef.current.id) {
           // Someone else (usually the AI tool) saved first: merge and save again.
           const theirs = error.current
@@ -150,7 +182,10 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
       }
     })()
     saving.current = task
-    try { await task } finally { saving.current = null; sentRef.current = null }
+    try { await task } finally {
+      if (saving.current === task) { saving.current = null; pendingSave.current = null }
+    }
+    if (baseRev.current !== box) return
     if (dirty.current && !blocked.current && docRef.current !== sent && timer.current === undefined) {
       timer.current = window.setTimeout(() => { void runSave(false) }, SAVE_DELAY_MS)
     }
@@ -193,22 +228,18 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
       alive = false
       // Flush the closing document independently of the refs the next load resets.
       const closing = docRef.current
-      const box = baseRev.current
-      const inflight = saving.current
-      const covered = inflight !== null && sentRef.current === closing
-      if (closing !== null && dirty.current && !blocked.current && !covered) {
-        void (async () => {
-          if (inflight !== null) await inflight.catch(() => {})
-          try {
-            const saved = await api.saveDoc({ ...closing, revision: box.rev }, box.rev, JSON.stringify(closing).length < KEEPALIVE_LIMIT)
-            box.rev = saved.revision
-            onSavedRef.current(saved)
-            broadcast({ kind: 'doc', docId: saved.id, revision: saved.revision })
-          } catch (error) {
-            console.warn('[dsh-mindmap] flush on close failed:', error)
-          }
-        })()
+      const base = baseDoc.current
+      window.clearTimeout(timer.current)
+      timer.current = undefined
+      if (closing !== null && base !== null && dirty.current && !blocked.current) {
+        void saveOnClose(base, closing, pendingSave.current).then(saved => {
+          if (saved === null) return
+          onSavedRef.current(saved)
+          broadcast({ kind: 'doc', docId: saved.id, revision: saved.revision })
+        }).catch(error => { console.warn('[dsh-mindmap] flush on close failed:', error) })
       }
+      pendingSave.current = null
+      saving.current = null
       baseRev.current = { rev: 0 }
     }
   }, [docId, reloadKey, runSave])
@@ -305,9 +336,9 @@ export function useDocument(docId: string | null, onSaved: (doc: OutlineDoc) => 
 
   const apply = useCallback((next: OutlineDoc, opts: ApplyOptions = {}) => {
     const cur = docRef.current
-    if (cur === null || next === cur) return
+    if (cur === null || next === cur || next.id !== cur.id) return
     if (opts.noHistory !== true) history.current.record(cur, selection.current, opts.key ?? null)
-    commit(next)
+    commit(retainManualEdits(cur, next))
     if (opts.focus !== undefined) requestFocus(opts.focus.id, opts.focus.caret)
     setTick(t => t + 1)
   }, [commit, requestFocus])

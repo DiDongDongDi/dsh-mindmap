@@ -47,17 +47,24 @@ export function toOpml(doc: OutlineDoc, rootId: string = doc.rootId, title: stri
 
 /** Parse OPML into a title and items. Throws on input without an <opml> body. */
 export function parseOpml(xml: string): { title?: string; items: TreeItem[] } {
-  if (!/<opml[\s>]/i.test(xml)) throw new Error('不是有效的 OPML 文件')
-  const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(xml)
-  const bodyAt = xml.search(/<body[\s>\/]/i)
-  const body = bodyAt >= 0 ? xml.slice(bodyAt) : xml
+  const invalid = (): Error => new Error('不是有效的 OPML 文件')
+  const source = xml.replace(/<!--[\s\S]*?-->/g, '')
+  const opml = /<opml(?:\s[^>]*)?>([\s\S]*?)<\/opml\s*>/i.exec(source)?.[1]
+  if (opml === undefined) throw invalid()
+  const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(opml)
+  const bodyMatch = /<body\b[^>]*?(?:\/>|>([\s\S]*?)<\/body\s*>)/i.exec(opml)
+  if (bodyMatch === null) throw invalid()
+  const body = bodyMatch[1] ?? ''
   const root: TreeItem[] = []
   const stack: TreeItem[] = []
   // Quote-aware: '>' inside an attribute value does not end the tag.
   const tokens = /<outline\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|<\/outline\s*>/gi
   let m: RegExpExecArray | null
   while ((m = tokens.exec(body)) !== null) {
-    if (m[0].startsWith('</')) { stack.pop(); continue }
+    if (m[0].startsWith('</')) {
+      if (stack.pop() === undefined) throw invalid()
+      continue
+    }
     const attrs: Record<string, string> = {}
     const attrRe = /([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
     let a: RegExpExecArray | null
@@ -71,6 +78,7 @@ export function parseOpml(xml: string): { title?: string; items: TreeItem[] } {
     ;(stack.length > 0 ? stack[stack.length - 1]!.children : root).push(item)
     if (m[2] !== '/') stack.push(item)
   }
+  if (stack.length > 0) throw invalid()
   const title = titleMatch !== null ? unesc(titleMatch[1]!.trim()) : undefined
   return title !== undefined && title.length > 0 ? { title, items: root } : { items: root }
 }

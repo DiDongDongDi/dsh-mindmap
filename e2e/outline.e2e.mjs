@@ -34,6 +34,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 let harness = await startHarness()
 const browser = await puppeteer.launch({ executablePath: EDGE, headless: true, args: ['--no-first-run', '--lang=zh-CN'] })
+  .catch(async error => { await stopHarness(harness); throw error })
 const page = await browser.newPage()
 await page.setViewport({ width: 1280, height: 800 })
 const errors = []
@@ -421,6 +422,55 @@ try {
     await sleep(200)
     assert.ok(await page.$('.mm-findbar input, .mm-find-bar input, input[aria-label*="查找"]'), 'find bar open')
     await key('Escape'); await sleep(100)
+  })
+
+  await step('clipboard rejection leaves selected rows intact', async () => {
+    await editRow('英语')
+    await key('Escape')
+    const before = await rowTexts()
+    await page.waitForSelector('.mm-selected')
+    await page.evaluate(() => {
+      document.execCommand = () => false
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw Error('denied') } } })
+    })
+    await key('x', 'Control')
+    await page.waitForFunction(() => document.querySelector('.mm-toast')?.textContent.includes('无法写入'))
+    assert.deepEqual(await rowTexts(), before)
+    await page.evaluate(() => { delete document.execCommand; delete navigator.clipboard })
+    await key('Enter')
+  })
+
+  await step('scoped tool → SSE → review 31 changes, detect stale decision and undo rejection', async () => {
+    const { doc } = await docTree()
+    const nodeId = nodeByText(doc, '英语').id
+    const tool = ops => page.evaluate(async args => {
+      const res = await fetch('/__tool', { method: 'POST', body: JSON.stringify({ args }) })
+      return res.json()
+    }, { action: 'apply', docId: `mindmap://${doc.id}/${nodeId}`, ops })
+    const result = await tool([{ op: 'edit', nodeId, text: '口语', checked: true, note: '每天 10 分钟' },
+      ...Array.from({ length: 30 }, (_, i) => ({ op: 'add', parentId: nodeId, text: `练习${i + 1}` }))])
+    assert.ok(result.ok, result.text)
+    await page.waitForSelector('.mm-ai-badge')
+    await page.click('.mm-ai-badge')
+    await page.waitForSelector('.mm-ai-review')
+    const diff = await page.$eval('.mm-ai-versions', e => e.innerText)
+    assert.match(diff, /英语.*已完成.*口语.*每天 10 分钟/s)
+    for (let i = 0; i < 30; i++) await clickText('.mm-ai-controls button', '下一处')
+    await page.waitForFunction(() => document.querySelector('.mm-ai-versions')?.textContent.includes('练习30'))
+    await page.screenshot({ path: join(tmp, 'e2e-review.png') })
+    assert.ok((await tool([{ op: 'add', parentId: nodeId, text: '后来加入' }])).ok)
+    await page.waitForFunction(() => document.querySelector('.mm-ai-badge')?.textContent.includes('32'))
+    await clickText('.mm-ai-review button', '拒绝此处')
+    await page.waitForFunction(() => document.querySelector('.mm-toast')?.textContent.includes('重新审阅'))
+    await page.click('.mm-ai-badge')
+    await clickText('.mm-ai-review button', '全部拒绝（32）')
+    await saved()
+    assert.equal(await page.$('.mm-ai-badge'), null)
+    assert.ok(nodeByText((await docTree()).doc, '英语'))
+    await page.click('.mm-toast-btn')
+    await page.waitForSelector('.mm-ai-badge')
+    await saved()
+    assert.ok(nodeByText((await docTree()).doc, '后来加入'))
   })
 
   await step('no page errors', async () => { assert.deepEqual(errors, []) })
