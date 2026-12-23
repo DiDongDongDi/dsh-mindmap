@@ -378,10 +378,14 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
       <main className="mm-main">
         <div className="mm-toolbar">
           {compact !== undefined ? (
-            <select className="mm-doc-pick" aria-label="文档" value={activeId ?? ''} onChange={e => { if (e.target.value.length > 0) openDoc(e.target.value) }}>
-              {activeId === null ? <option value="">选择文档…</option> : null}
-              {(library?.docs ?? []).filter(d => d.trashedAt === undefined).sort((a, b) => b.updatedAt - a.updatedAt).map(d => <option key={d.id} value={d.id}>{d.title}</option>)}
-            </select>
+            <>
+              <select className="mm-doc-pick" aria-label="文档" value={activeId ?? ''} onChange={e => { if (e.target.value.length > 0) openDoc(e.target.value) }}>
+                {activeId === null ? <option value="">选择文档…</option> : null}
+                {(library?.docs ?? []).filter(d => d.trashedAt === undefined).sort((a, b) => b.updatedAt - a.updatedAt).map(d => <option key={d.id} value={d.id}>{d.title}</option>)}
+              </select>
+              <button type="button" className="mm-icon-btn" title="新建文档" aria-label="新建文档" onClick={() => void createDoc()}><Icon name="plus" /></button>
+              <button type="button" className="mm-icon-btn" title="导入文件（.md / .opml / .xmind）" aria-label="导入文件" onClick={() => chooseFiles()}><Icon name="upload" /></button>
+            </>
           ) : <button type="button" className="mm-icon-btn mm-side-toggle" aria-label="文档列表" onClick={() => setSideOpen(o => !o)}><Icon name="menu" /></button>}
           {doc !== null ? (
             <>
@@ -422,6 +426,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
                   { label: '全部折叠', onSelect: () => effectiveRoot !== null && state.apply(ops.setAllCollapsed(doc, effectiveRoot, true), { noHistory: true }) },
                   { label: '立即保存', onSelect: () => void state.flush() },
                   { kind: 'sep' },
+                  { label: '导入文件（.md / .opml / .xmind）…', onSelect: () => chooseFiles() },
                   ...exportItems(),
                   { kind: 'sep' },
                   { label: '快捷键', shortcut: 'Ctrl+/', onSelect: showShortcuts },
@@ -444,8 +449,11 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
           <div className="mm-blank">
             {state.loading ? '加载中…' : state.loadError !== null ? <><span>无法打开文档：{state.loadError}</span><button type="button" className="mm-btn" onClick={state.reload}>重试</button></> : (
               <>
-                <span>{library !== null && library.docs.some(d => d.trashedAt === undefined) ? '从左侧选择一篇文档' : '还没有文档'}</span>
-                <button type="button" className="mm-btn mm-primary" onClick={() => void createDoc()}>新建文档</button>
+                <span>{library !== null && library.docs.some(d => d.trashedAt === undefined) ? (compact !== undefined ? '从上方选择一篇文档' : '从左侧选择一篇文档') : '还没有文档'}</span>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="mm-btn mm-primary" onClick={() => void createDoc()}>新建文档</button>
+                  <button type="button" className="mm-btn" onClick={() => chooseFiles()}>导入文件</button>
+                </div>
               </>
             )}
           </div>

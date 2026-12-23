@@ -1,6 +1,6 @@
 {
   "name": "@huoweifang/dsh-mindmap",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Outliner and mind-map plugin for DeepSeek Harness: edit one document as a nested outline or a live mind map, with local autosave, backups and Markdown/OPML import and export.",
   "type": "module",
   "main": "lib/index.js",
