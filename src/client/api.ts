@@ -63,6 +63,7 @@ export const api = {
   backupNow: () => call<BackupInfo>('/backups/now', {}),
   restoreBackup: (name: string) => call<{ docs: number; preRestore: string }>(`/backups/${name}/restore`, {}),
   restoreFile: (data: unknown) => call<{ docs: number; preRestore: string }>('/restore', data),
-  info: () => call<{ dataDir: string; docsDir: string }>('/info'),
+  info: () => call<{ dataDir: string; docsDir: string; imageDir?: string }>('/info'),
+  wikiExport: (body: { projectDir?: string; imageDir?: string; fileName: string; svg: string }) => call<{ filePath: string; fileName: string; embed: string }>('/wiki-export', body),
   backupUrl: (name: string) => `${ROUTE_PREFIX}/backups/${encodeURIComponent(name)}`,
 }

@@ -8,6 +8,9 @@
  * @module dsh-mindmap/host/routes
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
 import { ROUTE_PREFIX, type ApiErrorCode } from '../shared/api.ts'
 import { parseMarkdown } from '../shared/markdown.ts'
 import { parseOpml } from '../shared/opml.ts'
@@ -82,8 +85,41 @@ function obj(value: unknown): Record<string, unknown> {
 
 function limitFor(path: string): number {
   if (path === '/restore') return BODY_LIMITS.restore
-  if (path === '/docs' || path.endsWith('/save')) return BODY_LIMITS.save
+  if (path === '/docs' || path === '/wiki-export' || path.endsWith('/save')) return BODY_LIMITS.save
   return BODY_LIMITS.other
+}
+
+const DEFAULT_IMAGE_DIR = 'images'
+
+function defaultImageDir(): string {
+  const env = process.env.DSH_MINDMAP_IMAGE_DIR?.trim()
+  return env !== undefined && env.length > 0 ? env : DEFAULT_IMAGE_DIR
+}
+
+function resolveTargetImageDir(projectDir: string | undefined, rawImageDir: unknown): string {
+  const dirText = typeof rawImageDir === 'string' && rawImageDir.trim().length > 0 ? rawImageDir.trim() : defaultImageDir()
+  if (dirText.includes('\0') || /[\r\n]/.test(dirText)) throw new StorageError('invalid_input', '导出目录格式无效')
+  if (dirText.startsWith('~/') || dirText === '~') {
+    return dirText === '~' ? homedir() : join(homedir(), dirText.slice(2))
+  }
+  if (isAbsolute(dirText)) return resolve(dirText)
+  if (projectDir === undefined || !isAbsolute(projectDir)) {
+    throw new StorageError('invalid_input', '未找到当前项目目录，请在「设置导出图片目录」中配置绝对路径（如 ~/MyNotes/images）')
+  }
+  const normalized = dirText.replace(/\\/g, '/').replace(/\/+$/g, '')
+  const segments = normalized.split('/')
+  if (segments.some(s => s === '' || s === '..')) throw new StorageError('invalid_input', '相对导出目录不能包含 ..')
+  return resolve(projectDir, normalized)
+}
+
+function sanitizeWikiFileName(raw: unknown): string {
+  if (typeof raw !== 'string') throw new StorageError('invalid_input', '缺少文件名')
+  let base = raw.trim().replace(/[<>:"/\\|?*\0\r\n[\]#]/g, '_').replace(/^\.+/, '').trim()
+  if (base.length === 0) base = 'mindmap'
+  if (!base.toLowerCase().endsWith('.mindmap.svg')) {
+    base = base.replace(/\.svg$/i, '') + '.mindmap.svg'
+  }
+  return base
 }
 
 /** Heartbeat interval of the /events stream. */
@@ -113,7 +149,7 @@ export function createHandler(storage: MindmapStorage): (req: IncomingMessage, r
 
       if (method === 'GET') {
         if (path === '/events') { streamEvents(storage, req, res); return }
-        if (path === '/info') { await storage.ready(); ok(res, { dataDir: storage.dir, docsDir: storage.documentsDir }); return }
+        if (path === '/info') { await storage.ready(); ok(res, { dataDir: storage.dir, docsDir: storage.documentsDir, imageDir: defaultImageDir() }); return }
         if (path === '/library') { const library = await storage.getLibrary(); ok(res, { library, warnings: await storage.takeWarnings() }); return }
         const doc = DOC_RE.exec(path)
         if (doc !== null) { ok(res, await storage.getDoc(doc[1]!)); return }
@@ -132,6 +168,24 @@ export function createHandler(storage: MindmapStorage): (req: IncomingMessage, r
       }
       if (method !== 'POST') { fail(res, 'not_found', '不支持的方法'); return }
       const body = obj(await readBody(req, limitFor(path)))
+
+      if (path === '/wiki-export') {
+        const svg = typeof body.svg === 'string' ? body.svg : ''
+        if (svg.length === 0 || !svg.trimStart().startsWith('<svg')) throw new StorageError('invalid_input', '无效的 SVG 内容')
+        const projectDir = typeof body.projectDir === 'string' && body.projectDir.trim().length > 0 ? body.projectDir.trim() : undefined
+        if (projectDir !== undefined) {
+          let st
+          try { st = await stat(projectDir) } catch { throw new StorageError('invalid_input', `项目目录不存在：${projectDir}`) }
+          if (!st.isDirectory()) throw new StorageError('invalid_input', `项目路径不是目录：${projectDir}`)
+        }
+        const targetDir = resolveTargetImageDir(projectDir, body.imageDir)
+        const fileName = sanitizeWikiFileName(body.fileName)
+        await mkdir(targetDir, { recursive: true })
+        const filePath = join(targetDir, fileName)
+        await writeFile(filePath, svg, 'utf8')
+        ok(res, { filePath, fileName, embed: `![[${fileName}]]` })
+        return
+      }
 
       if (path === '/docs') {
         let items: TreeItem[] = []

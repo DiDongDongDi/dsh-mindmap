@@ -30,6 +30,7 @@ import { DialogHost, DialogOutlet, download, fileName, Icon, PopupMenu, useDialo
 type ViewMode = 'outline' | 'map'
 const LS_LAST = 'dsh-mindmap:last-doc'
 const LS_VIEW = 'dsh-mindmap:view'
+const LS_IMAGE_DIR = 'dsh-mindmap:image-dir'
 
 function lsGet(key: string): string | null {
   try { return window.localStorage.getItem(key) } catch { return null }
@@ -59,6 +60,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
   const [library, setLibrary] = useState<Library | null>(null)
   const [libError, setLibError] = useState<string | null>(null)
   const [docsDir, setDocsDir] = useState<string | null>(null)
+  const [imageDir, setImageDir] = useState<string>(() => lsGet(LS_IMAGE_DIR) ?? 'images')
   const [activeId, setActiveId] = useState<string | null>(() => compact?.initial?.docId ?? lsGet(LS_LAST))
   const [view, setViewState] = useState<ViewMode>(() => (lsGet(LS_VIEW) === 'map' ? 'map' : 'outline'))
   const [rootId, setRootId] = useState<string | null>(null)
@@ -268,7 +270,13 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
 
   useEffect(() => {
     let alive = true
-    void api.info().then(info => { if (alive) setDocsDir(info.docsDir) }).catch(() => { /* optional */ })
+    void api.info().then(info => {
+      if (!alive) return
+      setDocsDir(info.docsDir)
+      if (lsGet(LS_IMAGE_DIR) === null && typeof info.imageDir === 'string' && info.imageDir.length > 0) {
+        setImageDir(info.imageDir)
+      }
+    }).catch(() => { /* optional */ })
     return () => { alive = false }
   }, [])
 
@@ -288,6 +296,55 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
       () => dialogs.toast('复制失败'),
     )
   }, [docFilePath, dialogs])
+
+  const currentProjectDir = useMemo(() => {
+    const { known: k, host: h, library: lib } = wsRef.current
+    if (k === null) return undefined
+    const sessionWsId = h.workspaceOf?.(compact?.chat?.sessionId) ?? (compact?.chat !== undefined ? h.workspaceOf?.() : undefined)
+    const docWsId = lib?.docs.find(d => d.id === activeId)?.workspaceId ?? undefined
+    const wsId = sessionWsId ?? docWsId
+    const byId = wsId !== undefined && wsId !== null ? k.find(w => w.id === wsId && w.cwd !== undefined) : undefined
+    return byId?.cwd ?? k.find(w => w.cwd !== undefined)?.cwd
+  }, [known, host, compact, library, activeId])
+
+  const copyWikiEmbed = useCallback(async () => {
+    if (doc === null || effectiveRoot === null) return
+    const el = appRef.current
+    if (el === null) return
+    const label = effectiveRoot === doc.rootId ? doc.title : doc.nodes[effectiveRoot]!.text.split('\n')[0]!
+    try {
+      const out = buildMapExport(doc, effectiveRoot, label, el, { title: null, background: 'theme' })
+      const res = await api.wikiExport({
+        ...(currentProjectDir !== undefined ? { projectDir: currentProjectDir } : {}),
+        imageDir,
+        fileName: label,
+        svg: out.svg,
+      })
+      try {
+        await navigator.clipboard.writeText(res.embed)
+        dialogs.toast(`已保存到 ${res.filePath}，并复制 ${res.embed}`)
+      } catch {
+        dialogs.toast(`已保存到 ${res.filePath}（引用：${res.embed}）`)
+      }
+    } catch (error) {
+      dialogs.toast('保存导图失败：' + errText(error))
+    }
+  }, [doc, effectiveRoot, currentProjectDir, imageDir, dialogs])
+
+  const configureImageDir = useCallback(async () => {
+    const next = await dialogs.prompt({
+      title: '设置导图图片保存目录',
+      message: '支持相对项目根目录的路径（默认 images）或绝对路径（如 ~/MyNotes/images）。点击「复制 ![[]]」时会保存到此目录。',
+      value: imageDir,
+      placeholder: 'images',
+      ok: '保存',
+    })
+    if (next === null) return
+    const trimmed = next.trim() || 'images'
+    setImageDir(trimmed)
+    try { window.localStorage.setItem(LS_IMAGE_DIR, trimmed) } catch { /* ignore */ }
+    dialogs.toast(`已设置导图图片目录为：${trimmed}`)
+  }, [imageDir, dialogs])
 
   // ---------- quote to chat ----------
   const quoteDocToChat = useCallback(() => {
@@ -345,6 +402,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
 
   const exportItems = (): MenuEntry[] => doc === null ? [] : [
     { kind: 'label', label: effectiveRoot !== doc.rootId ? '导出当前聚焦的节点' : '导出整篇文档' },
+    { label: '复制 ![[]]（保存到 ' + imageDir + '）', onSelect: () => void copyWikiEmbed() },
     { label: '导出 Markdown (.md)', onSelect: () => void exportAs('md') },
     { label: '导出 OPML (.opml)', onSelect: () => void exportAs('opml') },
     { label: '导出图片 (.png)', onSelect: () => void exportAs('png') },
@@ -454,6 +512,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
                 </select>
               ) : null}
               <span className="mm-grow" />
+              <button type="button" className="mm-btn" style={{ height: 26, padding: '0 8px', fontSize: 12 }} title={`保存为 .mindmap.svg 到 ${imageDir} 并复制 ![[...]]`} onClick={() => void copyWikiEmbed()}>复制 ![[]]</button>
               <button type="button" className="mm-btn" style={{ height: 26, padding: '0 8px', fontSize: 12 }} title="将当前思维导图引用插入到会话输入框" onClick={quoteDocToChat}>引用到对话</button>
               <PendingBadge count={ai.pending} onOpen={ai.pendingMenu} />
               <span className={'mm-status' + (state.status === 'error' || state.status === 'conflict' ? ' mm-err' : '')} title={state.statusMessage ?? undefined} aria-live="polite">{statusText}</span>
@@ -472,6 +531,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
                   { label: '全部折叠', onSelect: () => effectiveRoot !== null && state.apply(ops.setAllCollapsed(doc, effectiveRoot, true), { noHistory: true }) },
                   { label: '立即保存', onSelect: () => void state.flush() },
                   { label: '引用到对话', onSelect: quoteDocToChat },
+                  { label: '设置导图图片目录…', onSelect: () => void configureImageDir() },
                   { kind: 'sep' },
                   { label: '导入文件（.md / .opml / .xmind）…', onSelect: () => chooseFiles() },
                   ...exportItems(),
