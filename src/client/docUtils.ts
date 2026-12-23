@@ -45,6 +45,11 @@ export async function importDocuments(files: readonly File[], where: WorkspaceTa
         continue
       }
       const text = await file.text()
+      if (/\.svg$/i.test(file.name) && text.includes('data-dsh-mindmap=')) {
+        await create({ ...where, title: base.replace(/\.mindmap$/i, ''), mindmapSvg: text })
+        imported++
+        continue
+      }
       const isOpml = /\.(opml|xml)$/i.test(file.name) || /^\s*(?:<\?xml|<opml)/i.test(text)
       const parsed = isOpml ? parseOpml(text) : parseMarkdown(text)
       await create({ ...where, title: parsed.title ?? base, ...(isOpml ? { opml: text } : { markdown: text }) })

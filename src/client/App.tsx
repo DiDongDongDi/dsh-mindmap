@@ -10,6 +10,7 @@ import { ancestors, flatten, isInSubtree, type Library, type OutlineDoc } from '
 import * as ops from '../shared/ops.ts'
 import { toMarkdown } from '../shared/markdown.ts'
 import { toOpml } from '../shared/opml.ts'
+import { embedMindmapInSvg } from '../shared/mindmapSvg.ts'
 import { nodeRef } from '../shared/aiOps.ts'
 import type { BackupInfo, BackupKind, CreateDocBody, QuarantinedFile } from '../shared/api.ts'
 import { api } from './api.ts'
@@ -61,6 +62,8 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
   const [libError, setLibError] = useState<string | null>(null)
   const [docsDir, setDocsDir] = useState<string | null>(null)
   const [imageDir, setImageDir] = useState<string>(() => lsGet(LS_IMAGE_DIR) ?? 'images')
+  const [svgFilePath, setSvgFilePath] = useState<string | null>(null)
+  const lastSyncedRef = useRef<Map<string, { revision: number; title: string; imageDir: string; projectDir: string | undefined; fileName: string }>>(new Map())
   const [activeId, setActiveId] = useState<string | null>(() => compact?.initial?.docId ?? lsGet(LS_LAST))
   const [view, setViewState] = useState<ViewMode>(() => (lsGet(LS_VIEW) === 'map' ? 'map' : 'outline'))
   const [rootId, setRootId] = useState<string | null>(null)
@@ -286,16 +289,18 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
     return docsDir + sep + doc.id + '.json'
   }, [doc, docsDir])
 
+  const displayFilePath = svgFilePath ?? docFilePath
+
   const copyDocPath = useCallback(() => {
-    if (docFilePath === null) {
+    if (displayFilePath === null) {
       dialogs.toast('暂未获取到文件路径')
       return
     }
-    void navigator.clipboard.writeText(docFilePath).then(
+    void navigator.clipboard.writeText(displayFilePath).then(
       () => dialogs.toast('已复制文件路径'),
       () => dialogs.toast('复制失败'),
     )
-  }, [docFilePath, dialogs])
+  }, [displayFilePath, dialogs])
 
   const currentProjectDir = useMemo(() => {
     const { known: k, host: h, library: lib } = wsRef.current
@@ -307,19 +312,44 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
     return byId?.cwd ?? k.find(w => w.cwd !== undefined)?.cwd
   }, [known, host, compact, library, activeId])
 
-  const copyWikiEmbed = useCallback(async () => {
-    if (doc === null || effectiveRoot === null) return
+  const syncDocSvg = useCallback(async (d: OutlineDoc): Promise<{ filePath: string; fileName: string; embed: string } | null> => {
     const el = appRef.current
-    if (el === null) return
-    const label = effectiveRoot === doc.rootId ? doc.title : doc.nodes[effectiveRoot]!.text.split('\n')[0]!
+    if (el === null) return null
+    if (currentProjectDir === undefined && !imageDir.startsWith('/') && !imageDir.startsWith('~')) return null
+    const out = buildMapExport(d, d.rootId, d.title, el, { title: null, background: 'theme' })
+    const svg = embedMindmapInSvg(out.svg, d)
+    const prev = lastSyncedRef.current.get(d.id)
+    const res = await api.wikiExport({
+      ...(currentProjectDir !== undefined ? { projectDir: currentProjectDir } : {}),
+      imageDir,
+      fileName: d.title,
+      ...(prev !== undefined && prev.imageDir === imageDir && prev.projectDir === currentProjectDir ? { previousFileName: prev.fileName } : {}),
+      svg,
+    })
+    lastSyncedRef.current.set(d.id, { revision: d.revision, title: d.title, imageDir, projectDir: currentProjectDir, fileName: res.fileName })
+    setSvgFilePath(res.filePath)
+    return res
+  }, [currentProjectDir, imageDir])
+
+  // Auto-save `.mindmap.svg` (with embedded source data) into `<projectDir>/<imageDir>/` whenever saved.
+  useEffect(() => {
+    if (doc === null) { setSvgFilePath(null); return }
+    if (state.status !== 'saved') return
+    const prev = lastSyncedRef.current.get(doc.id)
+    if (prev !== undefined && prev.revision === doc.revision && prev.title === doc.title && prev.imageDir === imageDir && prev.projectDir === currentProjectDir) return
+    let alive = true
+    void syncDocSvg(doc).catch(() => { if (alive) setSvgFilePath(null) })
+    return () => { alive = false }
+  }, [doc, state.status, currentProjectDir, imageDir, syncDocSvg])
+
+  const copyWikiEmbed = useCallback(async () => {
+    if (doc === null) return
     try {
-      const out = buildMapExport(doc, effectiveRoot, label, el, { title: null, background: 'theme' })
-      const res = await api.wikiExport({
-        ...(currentProjectDir !== undefined ? { projectDir: currentProjectDir } : {}),
-        imageDir,
-        fileName: label,
-        svg: out.svg,
-      })
+      const res = await syncDocSvg(doc)
+      if (res === null) {
+        dialogs.toast('未找到当前项目目录，请先在「设置导图图片目录」中配置绝对路径（如 ~/MyNotes/images）')
+        return
+      }
       try {
         await navigator.clipboard.writeText(res.embed)
         dialogs.toast(`已保存到 ${res.filePath}，并复制 ${res.embed}`)
@@ -329,12 +359,12 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
     } catch (error) {
       dialogs.toast('保存导图失败：' + errText(error))
     }
-  }, [doc, effectiveRoot, currentProjectDir, imageDir, dialogs])
+  }, [doc, syncDocSvg, dialogs])
 
   const configureImageDir = useCallback(async () => {
     const next = await dialogs.prompt({
       title: '设置导图图片保存目录',
-      message: '支持相对项目根目录的路径（默认 images）或绝对路径（如 ~/MyNotes/images）。点击「复制 ![[]]」时会保存到此目录。',
+      message: '支持相对项目根目录的路径（默认 images）或绝对路径（如 ~/MyNotes/images）。思维导图保存时会自动写入包含原始数据的 .mindmap.svg 到此目录。',
       value: imageDir,
       placeholder: 'images',
       ok: '保存',
@@ -350,10 +380,10 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
   const quoteDocToChat = useCallback(() => {
     if (doc === null) return
     const ref = nodeRef(doc.id)
-    const pathText = docFilePath ?? ref
+    const pathText = displayFilePath ?? ref
     const summary = `思维导图《${doc.title}》 ${pathText}`
-    const text = docFilePath !== null
-      ? `思维导图《${doc.title}》\n文件路径：${docFilePath}\nAI 引用：${ref}`
+    const text = displayFilePath !== null
+      ? `思维导图《${doc.title}》\n文件路径：${displayFilePath}\nAI 引用：${ref}`
       : `思维导图《${doc.title}》（${ref}）`
     const chat = compact?.chat
     if (chat !== undefined && chat.insertQuote(text, summary)) {
@@ -364,7 +394,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
       () => dialogs.toast(chat !== undefined ? '无法直接插入输入框，已复制文件路径到剪贴板' : '已复制文件路径到剪贴板'),
       () => dialogs.toast('复制失败'),
     )
-  }, [doc, docFilePath, compact, dialogs])
+  }, [doc, displayFilePath, compact, dialogs])
 
   // ---------- export ----------
   const exportAs = useCallback(async (kind: 'md' | 'opml' | 'svg' | 'png' | 'copy-md') => {
@@ -477,7 +507,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
       {compact !== undefined ? null : <Sidebar library={library} error={libError} activeId={activeId} known={known} onOpen={openDoc} onCreate={(where, markdown) => void createDoc({ ...(where ?? {}), ...(markdown !== undefined ? { markdown } : {}) })}
         onPatch={patchMeta} onTrash={trashDoc} onRefresh={refreshLibrary} onMenu={setMenu} onImport={chooseFiles} onBackups={openBackups}
         onRestored={meta => setLibrary(lib => lib === null ? lib : { ...lib, docs: lib.docs.map(d => d.id === meta.id ? meta : d) })} />}
-      <input ref={fileInput} type="file" accept=".md,.markdown,.txt,.opml,.xml,.xmind" multiple hidden onChange={e => { void importFiles(e.target.files); e.target.value = '' }} />
+      <input ref={fileInput} type="file" accept=".md,.markdown,.txt,.opml,.xml,.xmind,.svg" multiple hidden onChange={e => { void importFiles(e.target.files); e.target.value = '' }} />
       <main className="mm-main">
         <div className="mm-toolbar">
           {compact !== undefined ? (
@@ -543,9 +573,9 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
             </>
           ) : <span className="mm-grow" />}
         </div>
-        {docFilePath !== null ? (
+        {displayFilePath !== null ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 12px', fontSize: 12, borderBottom: '1px solid var(--mm-border, rgba(128,128,128,0.18))', color: 'var(--mm-muted, #666)' }}>
-            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', userSelect: 'all' }} title={docFilePath}>{docFilePath}</span>
+            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', userSelect: 'all' }} title={displayFilePath}>{displayFilePath}</span>
             <button type="button" className="mm-btn" style={{ height: 22, padding: '0 8px', fontSize: 11, flexShrink: 0 }} onClick={copyDocPath}>复制路径</button>
           </div>
         ) : null}

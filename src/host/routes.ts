@@ -8,12 +8,13 @@
  * @module dsh-mindmap/host/routes
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { ROUTE_PREFIX, type ApiErrorCode } from '../shared/api.ts'
 import { parseMarkdown } from '../shared/markdown.ts'
 import { parseOpml } from '../shared/opml.ts'
+import { extractMindmapFromSvg } from '../shared/mindmapSvg.ts'
 import { parseXmind } from './xmind.ts'
 import { toItems, validateDoc, type OutlineDoc, type TreeItem } from '../shared/model.ts'
 import { StorageError, type MindmapStorage } from './storage.ts'
@@ -183,6 +184,12 @@ export function createHandler(storage: MindmapStorage): (req: IncomingMessage, r
         await mkdir(targetDir, { recursive: true })
         const filePath = join(targetDir, fileName)
         await writeFile(filePath, svg, 'utf8')
+        if (typeof body.previousFileName === 'string' && body.previousFileName.trim().length > 0) {
+          try {
+            const prevName = sanitizeWikiFileName(body.previousFileName)
+            if (prevName !== fileName) await unlink(join(targetDir, prevName))
+          } catch { /* ignore missing previous file */ }
+        }
         ok(res, { filePath, fileName, embed: `![[${fileName}]]` })
         return
       }
@@ -210,6 +217,11 @@ export function createHandler(storage: MindmapStorage): (req: IncomingMessage, r
           try { parsed = parseXmind(Buffer.from(body.xmind, 'base64')) } catch (error) { throw new StorageError('invalid_input', (error as Error).message) }
           items = parsed.items
           if (parsed.title !== undefined && parsed.title !== '') title = parsed.title
+        } else if (typeof body.mindmapSvg === 'string') {
+          const embedded = extractMindmapFromSvg(body.mindmapSvg)
+          if (embedded === null) throw new StorageError('invalid_input', '该 SVG 不包含 dsh-mindmap 原始数据')
+          items = toItems(embedded, embedded.nodes[embedded.rootId]!.children)
+          if (embedded.title.trim().length > 0) title = embedded.title
         }
         ok(res, await storage.createDoc({ title, folderId: body.folderId, workspaceId: body.workspaceId, workspaceName: body.workspaceName, items }))
         return
