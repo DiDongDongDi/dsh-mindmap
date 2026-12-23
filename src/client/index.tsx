@@ -25,7 +25,20 @@ interface SlotsFace {
   register(meta: Record<string, unknown>, component: Comp): () => void
 }
 interface SidebarRightTabsFace {
-  register(def: { id: string; kind: string; title: (address: string) => string; keepMounted?: boolean }): () => void
+  register(def: {
+    id: string
+    kind: string
+    multiple?: boolean
+    title: (address: string) => string
+    keepMounted?: boolean
+    guide?: Array<{
+      id: string
+      order?: number
+      title: () => string
+      description?: () => string
+      icon?: (props: { size?: number }) => ReactNode
+    }>
+  }): () => void
 }
 interface InputActionsFace { insertQuote?(text: string, summary?: string): boolean }
 interface ClientContext {
@@ -110,7 +123,20 @@ function mountChat(c: ClientContext, slots: SlotsFace, disposers: Array<() => vo
   disposers.push(() => setBridge({}))
   const tabs = get<SidebarRightTabsFace>('sidebarRightTabs')
   if (tabs === undefined || services.sidebarRight === undefined) return
-  disposers.push(tabs.register({ id: TAB_KIND, kind: TAB_KIND, title: () => '思维导图', keepMounted: true }))
+  disposers.push(tabs.register({
+    id: TAB_KIND,
+    kind: TAB_KIND,
+    multiple: false,
+    title: () => '思维导图',
+    keepMounted: true,
+    guide: [{
+      id: TAB_KIND,
+      order: 50,
+      title: () => '思维导图',
+      description: () => '大纲笔记与实时思维导图，支持 AI 协作与变更审阅',
+      icon: MindmapIcon,
+    }],
+  }))
   disposers.push(slots.inject('sidebar.right.pane.tab', () => slots.register({ name: 'sidebar.right.pane.tab', key: TAB_KIND }, makeTab(clean))))
   const sidebarRight = services.sidebarRight
   const open = (sessionId: string | undefined): void => {
