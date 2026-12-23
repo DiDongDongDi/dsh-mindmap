@@ -96,17 +96,6 @@ function makeTab(services: BridgeServices & { conversation?: { input?: { for?(ct
   }
 }
 
-/** Header button of a conversation: open the map in its right sidebar. */
-function makeHeaderButton(open: (sessionId: string | undefined) => void): Comp {
-  return function MindmapHeaderButton(props) {
-    return (
-      <button type="button" className="mm-hdr-btn" title="在侧边打开思维导图" aria-label="在侧边打开思维导图" onClick={() => open(str(props.sessionId))}>
-        <MindmapIcon size={16} />
-      </button>
-    )
-  }
-}
-
 function mountChat(c: ClientContext, slots: SlotsFace, disposers: Array<() => void>): void {
   const get = <T,>(n: string): T | undefined => {
     try { return (c.get?.(n) ?? (c as unknown as Record<string, unknown>)[n]) as T | undefined } catch { return undefined }
@@ -138,11 +127,6 @@ function mountChat(c: ClientContext, slots: SlotsFace, disposers: Array<() => vo
     }],
   }))
   disposers.push(slots.inject('sidebar.right.pane.tab', () => slots.register({ name: 'sidebar.right.pane.tab', key: TAB_KIND }, makeTab(clean))))
-  const sidebarRight = services.sidebarRight
-  const open = (sessionId: string | undefined): void => {
-    try { sidebarRight.openTab(TAB_KIND, { params: sessionId !== undefined ? { sessionId } : {}, revealIfOpened: true }) } catch (error) { console.warn('[dsh-mindmap] open right tab failed:', error) }
-  }
-  disposers.push(slots.inject('conversation.session.header.utilities', () => slots.register({ name: 'conversation.session.header.utilities', id: 'dsh-mindmap-open', order: -5 }, makeHeaderButton(open))))
 }
 
 export function apply(ctx: ClientContext): void {
