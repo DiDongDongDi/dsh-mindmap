@@ -14,7 +14,7 @@ export type ApiErrorCode = 'invalid_input' | 'not_found' | 'conflict' | 'too_lar
 /** Response envelope. */
 export type ApiResult<T> = { ok: true; value: T } | { ok: false; error: { code: ApiErrorCode; message: string; current?: OutlineDoc } }
 
-export interface CreateDocBody { title?: string; folderId?: string | null; workspaceId?: string | null; workspaceName?: string; markdown?: string; opml?: string; /** Duplicate this content ("save as copy" on conflict). */ copy?: OutlineDoc }
+export interface CreateDocBody { title?: string; folderId?: string | null; workspaceId?: string | null; workspaceName?: string; markdown?: string; opml?: string; xmind?: string; /** Duplicate this content ("save as copy" on conflict). */ copy?: OutlineDoc }
 export interface SaveDocBody { doc: OutlineDoc; baseRevision: number }
 export interface PatchMetaBody { title?: string; folderId?: string | null; workspaceId?: string | null; workspaceName?: string; favorite?: boolean }
 export type BackupKind = 'daily' | 'manual' | 'pre-restore' | 'purge'

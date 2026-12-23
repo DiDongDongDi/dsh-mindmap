@@ -126,7 +126,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
       ...(g !== undefined ? [{ kind: 'label', label: '新建到「' + g.name + '」' } as MenuEntry] : []),
       { label: '空白文档', onSelect: () => props.onCreate(where) },
       { label: '从粘贴的 Markdown 新建…', onSelect: () => void newFromMarkdown(where) },
-      { label: '导入文件（.md / .opml）…', onSelect: () => props.onImport(where) },
+      { label: '导入文件（.md / .opml / .xmind）…', onSelect: () => props.onImport(where) },
       // From the header: empty workspaces are not listed, so offer them here.
       ...(g === undefined && groups.some(w => w.id !== null) ? [
         { kind: 'sep' } as MenuEntry,

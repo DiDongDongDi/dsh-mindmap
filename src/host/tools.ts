@@ -7,13 +7,13 @@
  * @module dsh-mindmap/host/tools
  */
 import { applyAiOps, AiOpError, nodeRef, parseRef } from '../shared/aiOps.ts'
-import { ancestors, parentMap, type DocMeta, type OutlineDoc } from '../shared/model.ts'
+import { ancestors, parentMap, type DocMeta, type OutlineDoc, type TreeItem } from '../shared/model.ts'
 import { StorageError, type MindmapStorage } from './storage.ts'
 
 export const TOOL_NAME = 'mindmap'
 
 export const TOOL_DESCRIPTION = [
-  'Mind maps (思维导图): list, read, search, apply. Read first; use bracketed ids and ifRevision. Apply is atomic (≤200 ops).',
+  'Mind maps (思维导图): list, read, search, create, apply. Use create to make a new document (with optional items tree). For edits: read first; use bracketed ids and ifRevision. Apply is atomic (≤200 ops).',
   'Ops: {op:"add",parentId,index?,text,note?,checked?,children?:[{text,note?,children?}]}, {op:"edit",nodeId,text?,note?,checked?:boolean|null}, {op:"delete",nodeId}.',
   'Only users review changes. Delete marks existing nodes or retracts unreviewed additions. No moves.',
 ].join(' ')
@@ -22,7 +22,11 @@ export const TOOL_DESCRIPTION = [
 export const TOOL_PARAMETERS = {
   type: 'object',
   properties: {
-    action: { type: 'string', enum: ['list', 'read', 'search', 'apply'], description: 'What to do.' },
+    action: { type: 'string', enum: ['list', 'read', 'search', 'create', 'apply'], description: 'What to do.' },
+    title: { type: 'string', description: 'create: document title.' },
+    workspaceId: { type: 'string', description: 'create: optional workspace id.' },
+    workspaceName: { type: 'string', description: 'create: optional workspace name.' },
+    items: { type: 'array', description: 'create: optional initial outline tree [{text,note?,checked?,children?}].', items: { type: 'object' } },
     docId: { type: 'string', description: 'Document id, or a mindmap:// reference (read, apply).' },
     nodeId: { type: 'string', description: 'read/apply: restrict to this subtree (also via docId mindmap://doc/node).' },
     ifRevision: { type: 'integer', minimum: 0, description: 'apply: revision from read. On mismatch re-read before editing.' },
@@ -96,6 +100,41 @@ function resolve(args: Record<string, unknown>): { docId: string; nodeId?: strin
   return nodeId !== undefined ? { docId: ref.docId, nodeId } : { docId: ref.docId }
 }
 
+const CREATE_NODE_LIMIT = 1500
+
+function parseCreateItems(raw: unknown): { items: TreeItem[]; count: number } {
+  if (raw === undefined) return { items: [], count: 0 }
+  if (!Array.isArray(raw)) throw new AiOpError('items must be an array')
+  let count = 0
+  const walk = (list: unknown[], depth: number): TreeItem[] => {
+    if (depth > 200) throw new AiOpError('items depth exceeds 200')
+    const out: TreeItem[] = []
+    for (const entry of list) {
+      if (typeof entry !== 'object' || entry === null) throw new AiOpError('each item must be an object')
+      const obj = entry as Record<string, unknown>
+      if (typeof obj.text !== 'string') throw new AiOpError('item.text must be a string')
+      count++
+      if (count > CREATE_NODE_LIMIT) throw new AiOpError(`items exceed ${CREATE_NODE_LIMIT} nodes`)
+      const item: TreeItem = { text: obj.text, children: [] }
+      if (obj.note !== undefined) {
+        if (typeof obj.note !== 'string') throw new AiOpError('item.note must be a string')
+        if (obj.note.length > 0) item.note = obj.note
+      }
+      if (obj.checked !== undefined) {
+        if (typeof obj.checked !== 'boolean') throw new AiOpError('item.checked must be a boolean')
+        item.checked = obj.checked
+      }
+      if (obj.children !== undefined) {
+        if (!Array.isArray(obj.children)) throw new AiOpError('item.children must be an array')
+        item.children = walk(obj.children, depth + 1)
+      }
+      out.push(item)
+    }
+    return out
+  }
+  return { items: walk(raw, 0), count }
+}
+
 /** Run one tool call. Never throws: errors come back as `{ ok: false }`. */
 export async function runMindmapTool(storage: MindmapStorage, argsIn: unknown, ctx: ToolContext = {}): Promise<ToolResult> {
   const args = typeof argsIn === 'object' && argsIn !== null ? argsIn as Record<string, unknown> : {}
@@ -122,6 +161,18 @@ export async function runMindmapTool(storage: MindmapStorage, argsIn: unknown, c
         const hits = await storage.search(q, 50)
         const rows = hits.map(h => `- ${h.title}  ${h.nodeId === null ? nodeRef(h.docId) + ' (title)' : nodeRef(h.docId, h.nodeId)}  ${h.snippet}`)
         return { ok: true, text: hits.length === 0 ? 'No matches.' : rows.join('\n'), data: hits }
+      }
+      case 'create': {
+        const title = typeof args.title === 'string' ? args.title.trim() : undefined
+        const workspaceId = typeof args.workspaceId === 'string' && args.workspaceId.trim().length > 0 ? args.workspaceId.trim() : undefined
+        const workspaceName = typeof args.workspaceName === 'string' && args.workspaceName.trim().length > 0 ? args.workspaceName.trim() : undefined
+        const { items, count } = parseCreateItems(args.items)
+        const { doc } = await storage.createDoc({ title, workspaceId, workspaceName, items })
+        return {
+          ok: true,
+          text: `Created "${doc.title}" (${nodeRef(doc.id)}, docId ${doc.id}, rootId ${doc.rootId}, revision ${doc.revision}) with ${count} node(s).`,
+          data: { docId: doc.id, title: doc.title, rootId: doc.rootId, revision: doc.revision, nodes: count },
+        }
       }
       case 'apply': {
         const { docId, nodeId } = resolve(args)
@@ -153,7 +204,7 @@ export async function runMindmapTool(storage: MindmapStorage, argsIn: unknown, c
         return { ok: true, text: summary + ids, data: { docId, revision: r.doc.revision, added: a.added, edited: a.edited, deleted: a.deleted, removed: a.removed } }
       }
       default:
-        throw new AiOpError('action must be one of list, read, search, apply')
+        throw new AiOpError('action must be one of list, read, search, create, apply')
     }
   } catch (error) {
     if (error instanceof AiOpError || error instanceof StorageError) return { ok: false, text: 'Error: ' + error.message }

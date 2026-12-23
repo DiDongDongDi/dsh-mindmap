@@ -20,6 +20,16 @@ export function canDropDoc(id: string | null, groupOf: ReadonlyMap<string, strin
 
 export interface WorkspaceTarget { workspaceId: string | null; workspaceName?: string }
 
+function bufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf)
+  let bin = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(bin)
+}
+
 /** A batch keeps its original destination even as each created document opens. */
 export async function importDocuments(files: readonly File[], where: WorkspaceTarget, create: (body: CreateDocBody) => Promise<void>): Promise<string> {
   let imported = 0
@@ -27,8 +37,14 @@ export async function importDocuments(files: readonly File[], where: WorkspaceTa
   for (const file of files) {
     try {
       if (file.size > 8 * 1024 * 1024) throw new Error('文件超过 8 MB')
-      const text = await file.text()
       const base = file.name.replace(/\.[^.]+$/, '')
+      if (/\.xmind$/i.test(file.name)) {
+        const xmind = bufferToBase64(await file.arrayBuffer())
+        await create({ ...where, title: base, xmind })
+        imported++
+        continue
+      }
+      const text = await file.text()
       const isOpml = /\.(opml|xml)$/i.test(file.name) || /^\s*(?:<\?xml|<opml)/i.test(text)
       const parsed = isOpml ? parseOpml(text) : parseMarkdown(text)
       await create({ ...where, title: parsed.title ?? base, ...(isOpml ? { opml: text } : { markdown: text }) })

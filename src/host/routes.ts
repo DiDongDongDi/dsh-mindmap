@@ -11,6 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ROUTE_PREFIX, type ApiErrorCode } from '../shared/api.ts'
 import { parseMarkdown } from '../shared/markdown.ts'
 import { parseOpml } from '../shared/opml.ts'
+import { parseXmind } from './xmind.ts'
 import { toItems, validateDoc, type OutlineDoc, type TreeItem } from '../shared/model.ts'
 import { StorageError, type MindmapStorage } from './storage.ts'
 
@@ -150,6 +151,11 @@ export function createHandler(storage: MindmapStorage): (req: IncomingMessage, r
           try { parsed = parseOpml(body.opml) } catch (error) { throw new StorageError('invalid_input', (error as Error).message) }
           items = parsed.items
           if (title === undefined || title === '') title = parsed.title
+        } else if (typeof body.xmind === 'string') {
+          let parsed
+          try { parsed = parseXmind(Buffer.from(body.xmind, 'base64')) } catch (error) { throw new StorageError('invalid_input', (error as Error).message) }
+          items = parsed.items
+          if (parsed.title !== undefined && parsed.title !== '') title = parsed.title
         }
         ok(res, await storage.createDoc({ title, folderId: body.folderId, workspaceId: body.workspaceId, workspaceName: body.workspaceName, items }))
         return

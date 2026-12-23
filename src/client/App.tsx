@@ -374,7 +374,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
       {compact !== undefined ? null : <Sidebar library={library} error={libError} activeId={activeId} known={known} onOpen={openDoc} onCreate={(where, markdown) => void createDoc({ ...(where ?? {}), ...(markdown !== undefined ? { markdown } : {}) })}
         onPatch={patchMeta} onTrash={trashDoc} onRefresh={refreshLibrary} onMenu={setMenu} onImport={chooseFiles} onBackups={openBackups}
         onRestored={meta => setLibrary(lib => lib === null ? lib : { ...lib, docs: lib.docs.map(d => d.id === meta.id ? meta : d) })} />}
-      <input ref={fileInput} type="file" accept=".md,.markdown,.txt,.opml,.xml" multiple hidden onChange={e => { void importFiles(e.target.files); e.target.value = '' }} />
+      <input ref={fileInput} type="file" accept=".md,.markdown,.txt,.opml,.xml,.xmind" multiple hidden onChange={e => { void importFiles(e.target.files); e.target.value = '' }} />
       <main className="mm-main">
         <div className="mm-toolbar">
           {compact !== undefined ? (
