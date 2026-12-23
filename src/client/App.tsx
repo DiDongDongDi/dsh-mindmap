@@ -10,6 +10,7 @@ import { ancestors, flatten, isInSubtree, type Library, type OutlineDoc } from '
 import * as ops from '../shared/ops.ts'
 import { toMarkdown } from '../shared/markdown.ts'
 import { toOpml } from '../shared/opml.ts'
+import { nodeQuote } from './nodeSession.ts'
 import type { BackupInfo, BackupKind, CreateDocBody, QuarantinedFile } from '../shared/api.ts'
 import { api } from './api.ts'
 import { onBroadcast, onServerChange } from './sync.ts'
@@ -264,6 +265,21 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
     }
   }, [state, library, dialogs])
 
+  // ---------- quote to chat ----------
+  const quoteDocToChat = useCallback(() => {
+    if (doc === null || effectiveRoot === null) return
+    const q = nodeQuote(doc, effectiveRoot)
+    const chat = compact?.chat
+    if (chat !== undefined && chat.insertQuote(q.text, q.summary)) {
+      dialogs.toast('已引用到对话输入框')
+      return
+    }
+    void navigator.clipboard.writeText(q.text).then(
+      () => dialogs.toast(chat !== undefined ? '无法直接插入输入框，已复制到剪贴板' : '已复制引用到剪贴板'),
+      () => dialogs.toast('复制失败'),
+    )
+  }, [doc, effectiveRoot, compact, dialogs])
+
   // ---------- export ----------
   const exportAs = useCallback(async (kind: 'md' | 'opml' | 'svg' | 'png' | 'copy-md') => {
     if (doc === null || effectiveRoot === null) return
@@ -409,6 +425,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
                 </select>
               ) : null}
               <span className="mm-grow" />
+              <button type="button" className="mm-btn" style={{ height: 26, padding: '0 8px', fontSize: 12 }} title="将当前思维导图引用插入到会话输入框" onClick={quoteDocToChat}>引用到对话</button>
               <PendingBadge count={ai.pending} onOpen={ai.pendingMenu} />
               <span className={'mm-status' + (state.status === 'error' || state.status === 'conflict' ? ' mm-err' : '')} title={state.statusMessage ?? undefined} aria-live="polite">{statusText}</span>
               <button type="button" className="mm-icon-btn mm-secondary" title="导出" aria-label="导出" onClick={e => {
@@ -425,6 +442,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
                   { label: '全部展开', onSelect: () => effectiveRoot !== null && state.apply(ops.setAllCollapsed(doc, effectiveRoot, false), { noHistory: true }) },
                   { label: '全部折叠', onSelect: () => effectiveRoot !== null && state.apply(ops.setAllCollapsed(doc, effectiveRoot, true), { noHistory: true }) },
                   { label: '立即保存', onSelect: () => void state.flush() },
+                  { label: '引用到对话', onSelect: quoteDocToChat },
                   { kind: 'sep' },
                   { label: '导入文件（.md / .opml / .xmind）…', onSelect: () => chooseFiles() },
                   ...exportItems(),
