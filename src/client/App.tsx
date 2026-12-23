@@ -10,7 +10,7 @@ import { ancestors, flatten, isInSubtree, type Library, type OutlineDoc } from '
 import * as ops from '../shared/ops.ts'
 import { toMarkdown } from '../shared/markdown.ts'
 import { toOpml } from '../shared/opml.ts'
-import { nodeQuote } from './nodeSession.ts'
+import { nodeRef } from '../shared/aiOps.ts'
 import type { BackupInfo, BackupKind, CreateDocBody, QuarantinedFile } from '../shared/api.ts'
 import { api } from './api.ts'
 import { onBroadcast, onServerChange } from './sync.ts'
@@ -58,6 +58,7 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
   const appRef = useRef<HTMLDivElement>(null)
   const [library, setLibrary] = useState<Library | null>(null)
   const [libError, setLibError] = useState<string | null>(null)
+  const [docsDir, setDocsDir] = useState<string | null>(null)
   const [activeId, setActiveId] = useState<string | null>(() => compact?.initial?.docId ?? lsGet(LS_LAST))
   const [view, setViewState] = useState<ViewMode>(() => (lsGet(LS_VIEW) === 'map' ? 'map' : 'outline'))
   const [rootId, setRootId] = useState<string | null>(null)
@@ -265,20 +266,48 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
     }
   }, [state, library, dialogs])
 
-  // ---------- quote to chat ----------
-  const quoteDocToChat = useCallback(() => {
-    if (doc === null || effectiveRoot === null) return
-    const q = nodeQuote(doc, effectiveRoot)
-    const chat = compact?.chat
-    if (chat !== undefined && chat.insertQuote(q.text, q.summary)) {
-      dialogs.toast('已引用到对话输入框')
+  useEffect(() => {
+    let alive = true
+    void api.info().then(info => { if (alive) setDocsDir(info.docsDir) }).catch(() => { /* optional */ })
+    return () => { alive = false }
+  }, [])
+
+  const docFilePath = useMemo(() => {
+    if (doc === null || docsDir === null) return null
+    const sep = docsDir.includes('\\') ? '\\' : '/'
+    return docsDir + sep + doc.id + '.json'
+  }, [doc, docsDir])
+
+  const copyDocPath = useCallback(() => {
+    if (docFilePath === null) {
+      dialogs.toast('暂未获取到文件路径')
       return
     }
-    void navigator.clipboard.writeText(q.text).then(
-      () => dialogs.toast(chat !== undefined ? '无法直接插入输入框，已复制到剪贴板' : '已复制引用到剪贴板'),
+    void navigator.clipboard.writeText(docFilePath).then(
+      () => dialogs.toast('已复制文件路径'),
       () => dialogs.toast('复制失败'),
     )
-  }, [doc, effectiveRoot, compact, dialogs])
+  }, [docFilePath, dialogs])
+
+  // ---------- quote to chat ----------
+  const quoteDocToChat = useCallback(() => {
+    if (doc === null) return
+    const ref = nodeRef(doc.id)
+    const pathText = docFilePath ?? ref
+    const summary = `思维导图《${doc.title}》 ${pathText}`
+    const text = docFilePath !== null
+      ? `思维导图《${doc.title}》\n文件路径：${docFilePath}\nAI 引用：${ref}`
+      : `思维导图《${doc.title}》（${ref}）`
+    const chat = compact?.chat
+    if (chat !== undefined && chat.insertQuote(text, summary)) {
+      dialogs.toast('已引用文件路径到对话输入框')
+      return
+    }
+    void navigator.clipboard.writeText(pathText).then(
+      () => dialogs.toast(chat !== undefined ? '无法直接插入输入框，已复制文件路径到剪贴板' : '已复制文件路径到剪贴板'),
+      () => dialogs.toast('复制失败'),
+    )
+  }, [doc, docFilePath, compact, dialogs])
 
   // ---------- export ----------
   const exportAs = useCallback(async (kind: 'md' | 'opml' | 'svg' | 'png' | 'copy-md') => {
@@ -454,6 +483,12 @@ function Shell(props: { compact?: CompactOptions | undefined }): ReactNode {
             </>
           ) : <span className="mm-grow" />}
         </div>
+        {docFilePath !== null ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 12px', fontSize: 12, borderBottom: '1px solid var(--mm-border, rgba(128,128,128,0.18))', color: 'var(--mm-muted, #666)' }}>
+            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', userSelect: 'all' }} title={docFilePath}>{docFilePath}</span>
+            <button type="button" className="mm-btn" style={{ height: 22, padding: '0 8px', fontSize: 11, flexShrink: 0 }} onClick={copyDocPath}>复制路径</button>
+          </div>
+        ) : null}
         {state.conflict !== null ? (
           <div className="mm-banner" role="alert">
             <span className="mm-grow">这篇文档在别处被修改过（例如另一个窗口）。你的修改尚未保存。</span>
