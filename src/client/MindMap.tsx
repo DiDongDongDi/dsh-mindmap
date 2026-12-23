@@ -100,7 +100,8 @@ export function MindMap(props: MindMapProps): ReactNode {
   /** Live box of the in-place editor (map units); the node is drawn at this size while editing. */
   const [editBox, setEditBox] = useState<EditBox | null>(null)
   const [panning, setPanning] = useState(false)
-  const pan = useRef<{ px: number; py: number; vx: number; vy: number; moved: boolean } | null>(null)
+  const pan = useRef<{ px: number; py: number; vx: number; vy: number; moved: boolean; button: number } | null>(null)
+  const suppressContextMenu = useRef(false)
   const nodeDrag = useRef<{ id: string; px: number; py: number; started: boolean } | null>(null)
   const [drop, setDrop] = useState<DropView | null>(null)
   const dropRef = useRef<DropView | null>(null)
@@ -514,23 +515,26 @@ export function MindMap(props: MindMapProps): ReactNode {
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
     markSeen()
-    if (e.button !== 0) return
+    if (e.button !== 0 && e.button !== 1 && e.button !== 2) return
     const t = e.target as Element
     if (t.closest('.mm-map-ctrl,.mm-map-edit,.mm-map-hint,[data-map-toggle]') !== null) return
     const nodeEl = t.closest('[data-map-node]')
-    if (nodeEl !== null) {
+    if (e.button === 0 && nodeEl !== null) {
       const id = nodeEl.getAttribute('data-map-node')!
       if (id !== rootId && editing === null) nodeDrag.current = { id, px: e.clientX, py: e.clientY, started: false }
       return
     }
+    if (e.button === 2) suppressContextMenu.current = false
     // Cancel the default so the press cannot begin a text selection; focus by hand.
-    e.preventDefault()
-    clearSelection()
-    refocus()
+    if (e.button !== 2) {
+      e.preventDefault()
+      clearSelection()
+      refocus()
+    }
     const v = viewRef.current
-    pan.current = { px: e.clientX, py: e.clientY, vx: v.x, vy: v.y, moved: false }
+    pan.current = { px: e.clientX, py: e.clientY, vx: v.x, vy: v.y, moved: false, button: e.button }
     e.currentTarget.setPointerCapture(e.pointerId)
-    setPanning(true)
+    if (e.button !== 2) setPanning(true)
   }
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>): void => {
     const nd = nodeDrag.current
@@ -554,8 +558,15 @@ export function MindMap(props: MindMapProps): ReactNode {
     if (d === null) return
     const dx = e.clientX - d.px
     const dy = e.clientY - d.py
-    if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true
-    scheduleView({ ...viewRef.current, x: d.vx + dx, y: d.vy + dy })
+    if (!d.moved && Math.abs(dx) + Math.abs(dy) > 3) {
+      d.moved = true
+      if (d.button === 2) {
+        suppressContextMenu.current = true
+        clearSelection()
+        setPanning(true)
+      }
+    }
+    if (d.button !== 2 || d.moved) scheduleView({ ...viewRef.current, x: d.vx + dx, y: d.vy + dy })
   }
   const onPointerUp = (): void => {
     const nd = nodeDrag.current
@@ -572,7 +583,7 @@ export function MindMap(props: MindMapProps): ReactNode {
     const d = pan.current
     pan.current = null
     setPanning(false)
-    if (d !== null && !d.moved) select(null)
+    if (d !== null && d.button === 0 && !d.moved) select(null)
   }
 
   // ---------- delegated node events ----------
@@ -593,7 +604,11 @@ export function MindMap(props: MindMapProps): ReactNode {
     },
     onClick: (e: ReactMouseEvent) => { const hit = nodeOf(e); if (hit?.toggle === true) { e.stopPropagation(); toggle(hit.id); refocus() } },
     onDoubleClick: (e: ReactMouseEvent) => { const hit = nodeOf(e); if (hit !== null && !hit.toggle) { e.stopPropagation(); startEdit(hit.id) } },
-    onContextMenu: (e: ReactMouseEvent) => { const hit = nodeOf(e); if (hit !== null) { e.preventDefault(); e.stopPropagation(); menuFor(hit.id, e.clientX, e.clientY) } },
+    onContextMenu: (e: ReactMouseEvent) => {
+      if (suppressContextMenu.current) { suppressContextMenu.current = false; e.preventDefault(); e.stopPropagation(); return }
+      const hit = nodeOf(e)
+      if (hit !== null) { e.preventDefault(); e.stopPropagation(); menuFor(hit.id, e.clientX, e.clientY) }
+    },
   }
 
   const editNode = editing !== null ? layout.byId.get(editing.id) : undefined
@@ -602,7 +617,10 @@ export function MindMap(props: MindMapProps): ReactNode {
   return (
     <div ref={box} className={'mm-map' + (panning ? ' mm-panning' : '') + (drop !== null ? ' mm-dragging' : '')} tabIndex={0} role="application" aria-label="思维导图"
       onKeyDown={onKey} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
-      onContextMenu={e => { if ((e.target as Element).closest('[data-map-node]') === null) e.preventDefault() }}>
+      onContextMenu={e => {
+        if (suppressContextMenu.current) { suppressContextMenu.current = false; e.preventDefault(); return }
+        if ((e.target as Element).closest('[data-map-node]') === null) e.preventDefault()
+      }}>
       <svg {...svgHandlers}>
         <g ref={gRef} transform={tf(v)}>
           {/* fitWidth establishes the first cull rect before paint. Never mount an uncropped tree. */}
