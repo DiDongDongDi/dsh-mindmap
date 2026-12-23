@@ -126,7 +126,7 @@ export function apply(ctx: ClientContext): void {
     const slots = ctx.get?.('slots') as SlotsFace | undefined
     if (slots === undefined) throw new Error('DSH panel service (slots) unavailable')
     disposers.push(slots.inject('main', () => slots.register({ name: 'main', key: PANEL_ID }, Page)))
-    disposers.push(slots.inject('sidebar.panellist', () => slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 20, label: () => '思维导图' }, MindmapIcon as Comp)))
+    // Left sidebar panellist entry disabled per user preference.
     // Conversation integration waits for its services without blocking the page.
     if (typeof ctx.inject === 'function') {
       ctx.inject([...CHAT_SERVICES], chatCtx => {
